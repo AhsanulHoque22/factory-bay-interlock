@@ -1,0 +1,32 @@
+- generic [ref=f1e2]:
+  - link "Skip to live junction" [ref=f1e3] [cursor=pointer]:
+    - /url: "#live-pane"
+  - link "Skip to controls" [ref=f1e4] [cursor=pointer]:
+    - /url: "#scroll-pane"
+  - banner [ref=f1e5]:
+    - heading "Bay Interlock" [level=1] [ref=f1e6]
+    - button "API token" [ref=f1e7] [cursor=pointer]
+  - main [ref=f1e8]:
+    - generic "Controls, measurements and history" [ref=f1e9]:
+      - generic [ref=f1e10]:
+        - paragraph [ref=f1e11]: A traffic-light controller for a factory junction. Vehicles queue on four approaches, the backend decides who gets green and keeps the lights safe, and this page shows it live. The junction on the left stays in view. Read the right side top to bottom.
+        - group [ref=f1e12]:
+          - generic "What am I looking at?" [ref=f1e13] [cursor=pointer]
+          - list [ref=f1e14]:
+            - listitem [ref=f1e15]:
+              - strong [ref=f1e16]: Desired vs actual lamp.
+              - text: Desired is what the server commanded. Actual is what the controller confirmed it is really showing. They differ while a command is in flight or after a fault.
+            - listitem [ref=f1e17]:
+              - strong [ref=f1e18]: Queues.
+              - text: Vehicles waiting per direction. Priority is EMERGENCY, then TRUCK, then FORKLIFT, then EMPLOYEE_VEHICLE. The side with the higher score gets the next green.
+            - listitem [ref=f1e19]:
+              - strong [ref=f1e20]: Modes.
+              - text: "AUTOMATIC: the scheduler decides. MANUAL: an operator holds a green for a limited time. EMERGENCY: an emergency vehicle has priority. DEGRADED: a controller fault forced a safe all-red fallback."
+            - listitem [ref=f1e21]:
+              - strong [ref=f1e22]: Controller status.
+              - text: ONLINE answers commands (ACK). A refusal is NACK. OFFLINE is silence. Two failures in a row or a timeout push the junction to DEGRADED.
+            - listitem [ref=f1e23]:
+              - strong [ref=f1e24]: How a light change works.
+              - text: New side goes green, the old side turns yellow for 5 s, then all red for 2 s, and only then does the other side go green. Each step waits for the controller to confirm.
+          - paragraph [ref=f1e25]: Section 8 holds 14 ready-made backend tests (input validation, idempotency, ordering, safety, timing, priority, locking, fault handling, latency under 250 ms p95, audit, health). Each has its pass rule on its card.
+      - generic "Loading junction" [ref=f1e26]

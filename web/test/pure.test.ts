@@ -331,3 +331,19 @@ test('metrics: stress rows need one first-time outcome per event id and no 5xx',
   assert.deepEqual(stressRows([]).map((r) => r.status), ['WAITING', 'WAITING']);
   assert.deepEqual(pick(matrixRows({ acc: newAcc(), audit: null, tally: newTally(), elapsedMs: 0 }), ['conflict', 'nope']).map((r) => r.id), ['conflict']);
 });
+
+test('metrics: time spent waiting for an older emergency on the other side is not counted against the junction', () => {
+  const n: ActiveVehicle = { vehicleId: 'EMN', direction: 'NORTH', vehicleType: 'EMERGENCY', arrivedAt: 1000, waitSec: 0 };
+  const e: ActiveVehicle = { vehicleId: 'EME', direction: 'EAST', vehicleType: 'EMERGENCY', arrivedAt: 1500, waitSec: 0 };
+  const ns = { NORTH: 'GREEN', SOUTH: 'GREEN', EAST: 'RED', WEST: 'RED' } as const;
+  const ew = { NORTH: 'RED', SOUTH: 'RED', EAST: 'GREEN', WEST: 'GREEN' } as const;
+  const red = { NORTH: 'RED', SOUTH: 'RED', EAST: 'RED', WEST: 'RED' } as const;
+  let a = newAcc();
+  a = feedSample(a, snapAt({ activeVehicles: [n, e], actualSignals: red }, 2000));
+  a = feedSample(a, snapAt({ activeVehicles: [n, e], actualSignals: ns }, 3000)); // north served, east blocked 1 s
+  a = feedSample(a, snapAt({ activeVehicles: [n, e], actualSignals: ns }, 30_000)); // east blocked 27 s more
+  a = feedSample(a, snapAt({ activeVehicles: [e], actualSignals: red }, 32_000)); // the older one left: the switch is the junction's own time
+  a = feedSample(a, snapAt({ activeVehicles: [e], actualSignals: ew }, 39_000));
+  assert.deepEqual(a.emResponses, [2000, 9500]); // 39000 - 1500 - 28000 for east, instead of 37500
+  assert.equal(matrixRows({ acc: a, audit: null, tally: newTally(), elapsedMs: 0 }).find((r) => r.id === 'emergency')?.status, 'PASS');
+});

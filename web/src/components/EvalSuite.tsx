@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { closeScratch, listJunctions } from '../api';
 import { EvalApi, NeedsToken, Precondition, Skip } from '../evals/client';
 import { type Status, summarize, verdict, type Check } from '../evals/pure';
 import { TESTS, type TestDef, makeCtx } from '../evals/tests';
@@ -86,8 +87,12 @@ export function EvalSuite() {
   const [all, setAll] = useState(false);
   const ctrl = useRef<AbortController | null>(null);
 
+  const [cleanup, setCleanup] = useState(true);
+  const [note, setNote] = useState('');
   const go = async (defs: TestDef[]) => {
     ctrl.current = new AbortController();
+    setNote('');
+    const before = new Set((await listJunctions().catch(() => [])).map((j) => j.id));
     setAll(defs.length > 1);
     for (const def of defs) {
       if (ctrl.current.signal.aborted) break;
@@ -97,6 +102,14 @@ export function EvalSuite() {
     }
     setRunning(null);
     setAll(false);
+    if (cleanup) {
+      const n = await closeScratch(before).catch(() => 0);
+      if (n > 0) setNote(`Closed ${n} scratch junction${n === 1 ? '' : 's'} created by this run.`);
+    }
+  };
+  const closeAllScratch = async () => {
+    const n = await closeScratch().catch(() => 0);
+    setNote(n > 0 ? `Closed ${n} scratch junction${n === 1 ? '' : 's'}.` : 'No scratch junctions to close (or a token with admin rights is needed).');
   };
   const runnable = TESTS.filter((t) => !t.info);
   const done = runnable.filter((t) => results[t.id]);
@@ -107,7 +120,7 @@ export function EvalSuite() {
   return (
     <Section n={8} id="evals" title="Evaluation suite" desc="Ready-made tests that measure what an industry-standard backend is expected to get right. Each runs in your browser against the real API.">
       <p className="hint">
-        Each test uses its own scratch junction (QA1 to QA12, created once and reused) so your junction is never touched. A test resets its scratch junction first. Calls <Endpoint>POST /api/junctions</Endpoint> to create them, which needs an admin token when authentication is on.
+        Each test uses its own scratch junction (QA1 to QA12, created once and reused) so your junction is never touched. A test resets its scratch junction first. They are closed automatically when a run ends (untick the box to keep them), or any time with the button. Calls <Endpoint>POST /api/junctions</Endpoint> to create them, which needs an admin token when authentication is on.
       </p>
       <div className="eval-summary" role="status" aria-live="polite">
         <strong>{sum.passed} of {runnable.length} passed</strong>
@@ -115,8 +128,11 @@ export function EvalSuite() {
         <span className="eval-btns">
           <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void go(runnable)}>{all && busy ? `Running ${running}...` : `Run all (about ${Math.round(eta / 10) * 10} s)`}</button>
           <button type="button" className="btn btn-ghost" disabled={!busy} onClick={() => ctrl.current?.abort()}>Cancel</button>
+          <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void closeAllScratch()}>Close all scratch junctions</button>
         </span>
       </div>
+      <label className="check"><input type="checkbox" checked={cleanup} onChange={(e) => setCleanup(e.target.checked)} /> Close the scratch junctions when a run ends</label>
+      {note && <p role="status" className="muted">{note}</p>}
       <ol className="evals">
         {TESTS.map((t) => (
           <Card key={t.id} def={t} result={results[t.id]} running={running === t.id} disabled={busy} onRun={() => void go([t])} />

@@ -1,5 +1,5 @@
 import { type FormEvent, useState } from 'react';
-import { type Snapshot, createJunction, toApiError } from '../api';
+import { type Snapshot, closeJunction, closeScratch, createJunction, isScratch, toApiError } from '../api';
 import { useAuth } from '../auth';
 import { ActionButton } from './ActionButton';
 
@@ -8,6 +8,8 @@ interface Props {
   activeId: string | null;
   onSelect: (id: string) => void;
   onCreated: (s: Snapshot) => void;
+  /** Called after one or more junctions were closed so the page can refresh. */
+  onClosed: () => void;
 }
 
 const ID_RE = /^[A-Za-z0-9_-]{1,12}$/;
@@ -82,8 +84,17 @@ export function EmptyState({ onCreated }: { onCreated: (s: Snapshot) => void }) 
   );
 }
 
-export function JunctionBar({ junctions, activeId, onSelect, onCreated }: Props) {
+export function JunctionBar({ junctions, activeId, onSelect, onCreated, onClosed }: Props) {
   const [creating, setCreating] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [msg, setMsg] = useState('');
+  const { readOnly } = useAuth();
+  const scratch = junctions.filter((j) => isScratch(j.id)).length;
+  const run = async (fn: () => Promise<string>) => {
+    try { setMsg(await fn()); } catch (e) { setMsg(`Could not close: ${toApiError(e).message}`); }
+    setConfirm(false);
+    onClosed();
+  };
   return (
     <>
       <nav aria-label="Junctions" className="row junction-nav">
@@ -96,7 +107,20 @@ export function JunctionBar({ junctions, activeId, onSelect, onCreated }: Props)
         <button type="button" className="btn btn-ghost" aria-expanded={creating} onClick={() => setCreating((c) => !c)}>
           New junction
         </button>
+        {activeId && !confirm && (
+          <button type="button" className="btn btn-ghost" disabled={readOnly} title="Remove this junction and its queue. The audit log keeps its history." onClick={() => setConfirm(true)}>Close this junction</button>
+        )}
+        {activeId && confirm && (
+          <>
+            <button type="button" className="btn btn-danger" onClick={() => void run(async () => { await closeJunction(activeId); return `Closed junction ${activeId}.`; })}>Yes, close {activeId}</button>
+            <button type="button" className="btn btn-ghost" onClick={() => setConfirm(false)}>Keep it</button>
+          </>
+        )}
+        {scratch > 0 && (
+          <button type="button" className="btn btn-ghost" disabled={readOnly} onClick={() => void run(async () => `Closed ${await closeScratch()} scratch junction(s).`)}>Close {scratch} scratch junction{scratch === 1 ? '' : 's'}</button>
+        )}
       </nav>
+      {msg && <p role="status" className="muted">{msg}</p>}
       {creating && (
         <CreateForm
           onCancel={() => setCreating(false)}

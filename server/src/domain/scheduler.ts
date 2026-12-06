@@ -65,21 +65,23 @@ export function emergencyPhases(state: Pick<JunctionState, 'vehicles'>): Phase[]
 export const hasActiveEmergency = (state: Pick<JunctionState, 'vehicles'>) => emergencyPhases(state).length > 0;
 
 /**
- * Emergency target: the phase already green or yellow if it has an emergency,
- * else earliest arrivedAt, then more emergency vehicles, then NS.
+ * Emergency target: the phase holding the oldest active emergency; on a tie the phase already
+ * green or yellow, then more emergency vehicles, then NS.
  */
 export function pickEmergencyPhase(state: JunctionState): Phase | null {
   const ps = emergencyPhases(state);
   if (ps.length === 0) return null;
   if (ps.length === 1) return ps[0] as Phase;
   const cur = phaseOfSignal(state.actual);
-  if (cur && ps.includes(cur)) return cur;
   const info = (p: Phase) => {
     const es = activeIn(state, p).filter((v) => v.vehicleType === 'EMERGENCY');
     return { p, first: Math.min(...es.map((v) => v.arrivedAt)), n: es.length };
   };
   const [a, b] = ps.map(info) as [ReturnType<typeof info>, ReturnType<typeof info>];
+  // Oldest emergency first, across both sides. A stream of newer emergencies on the green side
+  // cannot hold it once the other side has an older one waiting (it would wait until the 120 s expiry).
   if (a.first !== b.first) return a.first < b.first ? a.p : b.p;
+  if (cur && ps.includes(cur)) return cur; // same age: keep what is already green or yellow
   if (a.n !== b.n) return a.n > b.n ? a.p : b.p;
   return 'NS';
 }

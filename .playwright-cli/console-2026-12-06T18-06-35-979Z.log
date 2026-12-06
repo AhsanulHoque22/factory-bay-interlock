@@ -1,0 +1,16 @@
+[     833ms] [INFO] %cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold @ http://localhost:5961/node_modules/.vite/deps/react-dom_client.js?v=db4d96de:15794
+[   21317ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/telemetry/events:1
+[   21326ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/telemetry/events:1
+[   21334ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/telemetry/events:1
+[   21341ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/telemetry/events:1
+[   21348ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/telemetry/events:1
+[   21355ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/telemetry/events:1
+[   21368ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/telemetry/events:1
+[   21399ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/junctions/A/commands:1
+[   21412ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/junctions/A/commands:1
+[   21422ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/junctions/A/commands:1
+[   41811ms] [ERROR] Failed to load resource: the server responded with a status of 409 (Conflict) @ http://localhost:5961/api/junctions/A/commands:1
+[  315518ms] [INFO] %cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold @ http://localhost:5961/node_modules/.vite/deps/react-dom_client.js?v=db4d96de:15794
+[  522712ms] [ERROR] Failed to load resource: the server responded with a status of 409 (Conflict) @ http://localhost:5961/api/junctions/A/commands:1
+[  566300ms] [ERROR] Failed to load resource: the server responded with a status of 409 (Conflict) @ http://localhost:5961/api/junctions:1
+[  566309ms] [ERROR] Failed to load resource: the server responded with a status of 409 (Conflict) @ http://localhost:5961/api/junctions:1

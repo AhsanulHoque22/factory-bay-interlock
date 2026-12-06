@@ -357,6 +357,12 @@ export class Store {
     if (!v) return null;
     return { vehicleId: v.vehicle_id, direction: v.direction, vehicleType: v.vehicle_type, status: v.status, lastSeq: v.last_seq, arrivedAt: v.arrived_at };
   }
+  /** Remove a junction and everything stored for it (vehicles and dedupe memory). The audit log is append-only by design and is kept. Must run inside stage(). */
+  deleteJunction(id: string): void {
+    for (const t of ['junction_vehicles', 'processed_events']) this.prep(`DELETE FROM ${t} WHERE junction_id = ?`).run(id);
+    this.prep('DELETE FROM junctions WHERE id = ?').run(id);
+    this.versions.delete(id);
+  }
   junctionIds(): string[] {
     return (this.prep('SELECT id FROM junctions ORDER BY rowid').all() as Row[]).map((r) => r.id);
   }

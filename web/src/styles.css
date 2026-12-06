@@ -300,3 +300,18 @@ main.split { display: block; }
 @media (max-width: 1099px) { .pane-left .facts { grid-template-columns: minmax(0, 1fr); } }
 .pane-left, .pane-right { position: relative; }
 .pane-left.sticky-ok { position: sticky; }
+
+/* Guided demo: groups, requirement line, status badges */
+.demo-group { display: grid; gap: var(--s2); }
+.demo-group-h { margin: 0; font-size: 0.8rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.demo-grid h4 { margin: 0; font-size: 0.95rem; }
+.demo-grid .req { margin: 0; font-size: 0.78rem; color: var(--muted); border-left: 2px solid var(--control); padding-left: var(--s2); }
+.demo-badge { margin: 0; font-size: 0.82rem; font-weight: 600; display: flex; align-items: center; gap: var(--s2); color: var(--muted); }
+.demo-badge.is-running, .demo-status.is-running { color: var(--warn); }
+.demo-badge.is-pass { color: var(--ok); } .demo-badge.is-fail { color: var(--err); }
+.demo-status { margin: 0; font-weight: 600; display: flex; align-items: center; gap: var(--s2); }
+.dot { width: 0.6rem; height: 0.6rem; border-radius: 50%; background: currentColor; display: inline-block; animation: demo-pulse 1s ease-in-out infinite; }
+@keyframes demo-pulse { 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) { .dot { animation: none; } }
+.demo-info code { word-break: break-all; }
+.check { display: flex; gap: var(--s2); align-items: center; font-size: 0.85rem; }

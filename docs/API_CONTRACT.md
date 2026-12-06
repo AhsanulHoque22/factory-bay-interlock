@@ -48,6 +48,9 @@ Error body for every non-2xx response: `{ "error": { "code": "STRING_CODE", "mes
 Body `{ "id"?: string, "name": string }`. Creates a junction that starts safely in `ALL_RED`, `AUTOMATIC`, `ONLINE`. No command is sent to the controller at creation (the simulated plant starts at ALL_RED); the 2 s all-red hold counts from creation, so the first green is issued no earlier than 2 s after it.
 `201` snapshot. `400` invalid. `409 JUNCTION_EXISTS` if the id is taken. `409 JUNCTION_LIMIT` once 50 junctions exist. If `id` is omitted the server assigns the next free letter (A, B, C, ...).
 
+### `DELETE /api/junctions/:id`
+Closes a junction (role admin): its timers stop, and its state, queues and dedupe memory are removed. The append-only audit log is kept and receives a `JUNCTION_CLOSED` row. `200 { "closed": true, "id": "QA1" }`. `404 JUNCTION_NOT_FOUND`. The id can be created again afterwards. The console uses this to remove the scratch junctions (QA1, QA2, ...) that the evaluation suite creates.
+
 ### `GET /api/junctions` and `GET /api/junctions/:id`
 `200` an array of snapshots, or one snapshot. `404 JUNCTION_NOT_FOUND`.
 
@@ -92,7 +95,7 @@ Query `event_type`, `direction`, `mode`, `limit` (default 100; a larger value is
 Telemetry: `VEHICLE_ARRIVED`, `VEHICLE_CLEARED`, `DUPLICATE_IGNORED`, `IDEMPOTENCY_MISMATCH`, `STALE_OUT_OF_ORDER_IGNORED`, `CLEARED_BEFORE_ARRIVED_TOMBSTONED`.
 Signals: `COMMAND_SENT`, `ACK_APPLIED`, `ACK_IGNORED`, `STATE_CHANGED`, `ACK_TIMEOUT`, `NACK`, `CONTROLLER_OFFLINE`.
 Control: `MANUAL_GRANTED`, `MANUAL_REJECTED`, `MANUAL_EXPIRED`, `MANUAL_PREEMPTED_BY_EMERGENCY`, `RETURN_TO_AUTOMATIC`, `EMERGENCY_PREEMPTION`.
-Lifecycle: `JUNCTION_CREATED`, `CRASH_RECOVERY_STARTED`, `CRASH_RECOVERY_COMPLETE`, `DEGRADED_ENTERED`, `DEGRADED_CLEARED`.
+Lifecycle: `JUNCTION_CREATED`, `JUNCTION_CLOSED`, `CRASH_RECOVERY_STARTED`, `CRASH_RECOVERY_COMPLETE`, `DEGRADED_ENTERED`, `DEGRADED_CLEARED`.
 Other: `EMERGENCY_EXPIRED` (an ACTIVE emergency older than 120 s stops counting), `COMMAND_SEND_FAILED` (the controller adapter threw; the ACK watchdog will degrade the junction).
 
 ## Clarifications (resolved during the build)

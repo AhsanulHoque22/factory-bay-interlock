@@ -299,6 +299,32 @@ export class Coordinator {
     });
   }
 
+  /** Close a junction: remove it and its data. Runs under the junction lock so no input is half-applied. */
+  closeJunction(id: string): Promise<{ closed: true; id: string }> {
+    return this.mutex.runExclusive(id, async () => {
+      this.assertWritable();
+      if (!this.states.has(id)) throw notFound(id);
+      const st = this.states.get(id)!;
+      const staged = this.stageWrite(() => {
+        this.deps.store.appendAudit({
+          junctionId: id, eventType: 'JUNCTION_CLOSED', direction: null, mode: st.mode,
+          desiredState: st.desired, actualState: st.actual, details: { name: st.name }, createdAt: this.deps.clock.nowMs(),
+        });
+        this.deps.store.deleteJunction(id);
+      }, () => {
+        this.timers.cancelAll(id);
+        this.timers.cancelAll(`${id}#replies`);
+        this.states.delete(id);
+        this.lastCommitted.delete(id);
+        this.delayedReplies.delete(id);
+        this.deps.controller.remove(id);
+      });
+      await staged.durable;
+      this.deps.onEvent?.('info', 'junction closed', { junction: id });
+      return { closed: true as const, id };
+    });
+  }
+
   // ---- inputs ----
 
   async ingestTelemetry(req: TelemetryRequest): Promise<{ status: TelemetryStatus; junction_id: string }> {

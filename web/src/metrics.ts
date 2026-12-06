@@ -13,6 +13,7 @@ export interface Row {
 }
 
 const DIRS: Direction[] = ['NORTH', 'SOUTH', 'EAST', 'WEST'];
+const NS = new Set<Direction>(['NORTH', 'SOUTH']);
 /** Scheduler rule: a side that has waited longer than this wins the next switch. */
 export const STARVATION_CAP_MS = 60_000;
 /** Safety steps that must still happen before that switch (10 s minimum green, 5 s yellow, 2 s all red). */
@@ -33,7 +34,9 @@ export interface Acc {
   redSince: Partial<Record<Direction, number>>;
   maxRed: Record<Direction, number>;
   waitObserved: boolean;
-  em: Record<string, { done: boolean }>;
+  em: Record<string, { done: boolean; blocked?: number }>;
+  /** Server time of the previous sample. */
+  lastT?: number;
   emResponses: number[];
   degradedSamples: number;
   degradedBadDesired: number;
@@ -62,12 +65,15 @@ export function feedSample(a: Acc, s: Snapshot): Acc {
     if (v.vehicleType !== 'EMERGENCY') continue;
     const was = a.em[v.vehicleId];
     const green = s.actualSignals[v.direction] === 'GREEN';
+    // Waiting for an OLDER emergency on the other side to cross is correct behaviour, so that time is not held against the junction.
+    const behindOlder = !green && s.activeVehicles.some((o) => o.vehicleType === 'EMERGENCY' && o.arrivedAt < v.arrivedAt && NS.has(o.direction) !== NS.has(v.direction) && s.actualSignals[o.direction] === 'GREEN');
+    const blocked = (was?.blocked ?? 0) + (behindOlder && a.lastT !== undefined ? Math.max(0, t - a.lastT) : 0);
     if (was?.done) em[v.vehicleId] = was;
     else if (green && was === undefined) em[v.vehicleId] = { done: true }; // first seen already green: served before we looked, so no honest response time
     else if (green) {
       em[v.vehicleId] = { done: true };
-      emResponses.push(Math.max(0, t - v.arrivedAt));
-    } else em[v.vehicleId] = { done: false };
+      emResponses.push(Math.max(0, t - v.arrivedAt - (was?.blocked ?? 0)));
+    } else em[v.vehicleId] = { done: false, blocked };
   }
   const degraded = s.mode === 'DEGRADED';
   return {
@@ -77,7 +83,7 @@ export function feedSample(a: Acc, s: Snapshot): Acc {
     violDesired: a.violDesired + (conflictingGreens(s.desiredSignals) ? 1 : 0),
     violActual: a.violActual + (conflictingGreens(s.actualSignals) ? 1 : 0),
     minQueue: Math.min(a.minQueue ?? Infinity, ...DIRS.map((d) => s.queues[d])),
-    redSince, maxRed, waitObserved, em, emResponses,
+    redSince, maxRed, waitObserved, em, emResponses, lastT: t,
     degradedSamples: a.degradedSamples + (degraded ? 1 : 0),
     degradedBadDesired: a.degradedBadDesired + (degraded && s.desiredState !== 'ALL_RED' ? 1 : 0),
   };
@@ -197,7 +203,7 @@ export function matrixRows({ acc, audit, tally, elapsedMs }: RowInput): Row[] {
   const em = acc.emResponses;
   rows.push({
     id: 'emergency', criterion: 'Emergency response',
-    measured: em.length === 0 ? 'no emergency seen yet' : `${em.length} served, slowest ${sec(Math.max(...em))} (about 1 s resolution)`,
+    measured: em.length === 0 ? 'no emergency seen yet' : `${em.length} served, slowest ${sec(Math.max(...em))} (about 1 s resolution; time behind an older emergency on the other side is not counted)`,
     target: `green within ${sec(EMERGENCY_TARGET_MS)}`, status: badge(em.length === 0, em.every((x) => x <= EMERGENCY_TARGET_MS)),
   });
 

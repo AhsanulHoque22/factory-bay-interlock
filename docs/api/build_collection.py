@@ -38,6 +38,8 @@ folders = [
        ["pm.test('created or already exists', () => pm.expect([201,409]).to.include(pm.response.code));"]),
    req("Create junction B (no id: server assigns next letter)", "POST", "/api/junctions", {"name": "Junction B"}, "Role: admin."),
    req("Create junction: invalid id (expect 400)", "POST", "/api/junctions", {"id": "bad id!", "name": "x"}, tests=status(400)),
+   req("Create scratch junction QA99", "POST", "/api/junctions", {"id": "QA99", "name": "Scratch QA99"}, "Role: admin. Used to show closing a junction.", ["pm.test('created or exists', () => pm.expect([201,409]).to.include(pm.response.code));"]),
+   req("Close junction QA99", "DELETE", "/api/junctions/QA99", "Removes the junction, its queue and dedupe memory. The audit log keeps its history and gets a JUNCTION_CLOSED row. 404 if it does not exist. Role: admin.", status(200)),
    req("List junctions", "GET", "/api/junctions", tests=status(200)),
    req("Get junction", "GET", J, "Desired vs actual signals, queues, mode, scores, committed flag.", status(200)),
    req("Get unknown junction (expect 404)", "GET", "/api/junctions/NOPE", tests=status(404)),

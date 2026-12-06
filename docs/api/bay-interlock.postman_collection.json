@@ -229,6 +229,84 @@
           ]
         },
         {
+          "name": "Create scratch junction QA99",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/junctions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "junctions"
+              ]
+            },
+            "description": "Role: admin. Used to show closing a junction.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"id\": \"QA99\",\n  \"name\": \"Scratch QA99\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('created or exists', () => pm.expect([201,409]).to.include(pm.response.code));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Close junction QA99",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/junctions/QA99",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "junctions",
+                "QA99"
+              ]
+            },
+            "description": [
+              "pm.test(\"status is 200\", () => pm.response.to.have.status(200));"
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "\"Removes the junction, its queue and dedupe memory. The audit log keeps its history and gets a JUNCTION_CLOSED row. 404 if it does not exist. Role: admin.\"",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
           "name": "List junctions",
           "request": {
             "method": "GET",

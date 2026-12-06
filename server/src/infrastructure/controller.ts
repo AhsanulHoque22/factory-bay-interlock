@@ -49,6 +49,11 @@ export class SimulatedController {
     e.override = cfg.reportedStateOverride;
   }
 
+  /** Forget a closed junction's simulated plant. */
+  remove(junctionId: string): void {
+    this.junctions.delete(junctionId);
+  }
+
   getBehavior(junctionId: string): { behavior: ControllerBehavior; delayMs: number } {
     const e = this.entry(junctionId);
     return { behavior: e.behavior, delayMs: e.delayMs };

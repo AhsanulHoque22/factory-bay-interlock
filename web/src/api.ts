@@ -222,6 +222,19 @@ export const getJunction = async (id: string, signal?: AbortSignal) =>
   unwrap<Snapshot>(await send('GET', `/junctions/${enc(id)}`, undefined, signal));
 export const createJunction = async (body: { id?: string; name: string }) =>
   unwrap<Snapshot>(await send('POST', '/junctions', body));
+export const closeJunction = async (id: string) =>
+  unwrap<{ closed: true; id: string }>(await send('DELETE', `/junctions/${enc(id)}`));
+/** Scratch junctions are the ones the evaluation suite and demos create: QA1, QA2, ... */
+export const isScratch = (id: string) => /^QA\d+$/.test(id);
+/** Close scratch junctions (all of them, or only those not in `keep`). Returns how many were closed; failures are skipped. */
+export async function closeScratch(keep: ReadonlySet<string> = new Set()): Promise<number> {
+  let n = 0;
+  for (const j of await listJunctions()) {
+    if (!isScratch(j.id) || keep.has(j.id)) continue;
+    try { await closeJunction(j.id); n++; } catch { /* needs an admin token, or already gone */ }
+  }
+  return n;
+}
 export const sendEvent = (event: TelemetryEvent) => send('POST', '/telemetry/events', event);
 export const sendCommand = (junctionId: string, command: JunctionCommand) =>
   send('POST', `/junctions/${enc(junctionId)}/commands`, command);

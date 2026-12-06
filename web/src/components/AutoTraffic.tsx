@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { type Direction, type Snapshot, postEvent } from '../api';
 import { clearedEvent, pickDepartures } from '../sim';
-import { useAutoPaused } from '../autoPause';
+import { heldVehicles, useAutoPaused } from '../autoPause';
 import { Endpoint } from './ui';
 
 const SPEEDS = [
@@ -25,7 +25,7 @@ export function AutoTraffic({ snap }: { snap: Snapshot }) {
   const headway = SPEEDS.find((s) => s.id === speed)?.ms ?? 1500;
   const paused = useAutoPaused();
   const resumeAt = useRef(0);
-  const active = on && !paused && !isScratch(snap.id);
+  const active = on && !isScratch(snap.id);
 
   useEffect(() => {
     localStorage.setItem(KEY + '.on', String(on));
@@ -40,7 +40,7 @@ export function AutoTraffic({ snap }: { snap: Snapshot }) {
     const t = setInterval(() => {
       if (document.hidden || Date.now() < resumeAt.current) return;
       const s = latest.current;
-      for (const v of pickDepartures(s, last.current, Date.now(), headway, inFlight.current)) {
+      for (const v of pickDepartures(s, last.current, Date.now(), headway, new Set([...inFlight.current, ...heldVehicles]))) {
         last.current[v.direction] = Date.now();
         inFlight.current.add(v.vehicleId);
         postEvent(clearedEvent(s.id, v.vehicleId, v.vehicleType))
@@ -67,7 +67,7 @@ export function AutoTraffic({ snap }: { snap: Snapshot }) {
           {SPEEDS.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
         </select>
       </label>
-      {paused && on && <p role="status" className="tag tag-warn">Paused for a guided demo so you can see its effect. It resumes by itself.</p>}
+      {paused && on && <p role="status" className="tag tag-warn">A guided demo is holding back its own vehicles so you can see the effect. Vehicles you add still leave on green.</p>}
       <p className="muted small">
         Add as many vehicles as you like. While a direction shows a real GREEN lamp, one vehicle per approach leaves at the chosen speed
         (emergencies first, then the longest waiting), exactly as a road sensor would report it. Nothing leaves on yellow or red, or while the junction is DEGRADED, so the backend decides who is served and when.

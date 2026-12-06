@@ -7,7 +7,7 @@ import { FakeClock } from './fakeClock';
 
 export interface TestApp extends BuiltApp {
   clock: FakeClock;
-  call(method: 'GET' | 'POST' | 'PUT', url: string, payload?: unknown): Promise<{ status: number; body: any }>;
+  call(method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: unknown): Promise<{ status: number; body: any }>;
 }
 
 export function tmpDbFile(): string {
@@ -22,7 +22,7 @@ export async function makeApp(opts: { file?: string; clock?: FakeClock } = {}): 
   const built = await buildApp({ clock, db });
   return Object.assign(built, {
     clock,
-    async call(method: 'GET' | 'POST' | 'PUT', url: string, payload?: unknown) {
+    async call(method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: unknown) {
       const res = await built.app.inject({ method, url, ...(payload !== undefined ? { payload: payload as object } : {}) });
       return { status: res.statusCode, body: res.body ? res.json() : null };
     },

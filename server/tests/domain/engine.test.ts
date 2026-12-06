@@ -192,6 +192,20 @@ describe('emergency tier', () => {
     expect(s.state.mode).toBe('AUTOMATIC');
   });
 
+  it('emergencies are served oldest first across sides: a stream on the green side cannot starve an older emergency on the other side', () => {
+    const s = mk();
+    s.arrive('a1', 'EAST', 'EMERGENCY');
+    s.advance(3000);
+    expect(s.state.actual).toBe('EW_GREEN');
+    s.arrive('n1', 'NORTH', 'EMERGENCY'); // older than everything that arrives on EW from now on
+    s.advance(1000);
+    s.arrive('a2', 'WEST', 'EMERGENCY'); // newer than n1
+    s.clear('a1', 'EMERGENCY'); // the oldest EW emergency leaves; a2 (newer than n1) is still waiting on the green side
+    s.advance(10_000);
+    expect(s.state.desired === 'NS_GREEN' || s.state.actual === 'NS_GREEN', `state ${s.state.desired}/${s.state.actual}`).toBe(true);
+    expect(s.state.mode).toBe('EMERGENCY');
+  });
+
   it('emergency on a side that is already green is a no-op (hold)', () => {
     const s = mk();
     nsGreen(s);

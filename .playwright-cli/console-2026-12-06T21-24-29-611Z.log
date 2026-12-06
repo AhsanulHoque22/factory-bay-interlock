@@ -1,0 +1,34 @@
+[    1115ms] [INFO] %cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold @ http://localhost:5961/node_modules/.vite/deps/react-dom_client.js?v=aa5b5927:15794
+[  195508ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/telemetry/events:1
+[  195521ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/telemetry/events:1
+[  195532ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/telemetry/events:1
+[  195542ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/telemetry/events:1
+[  195553ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/telemetry/events:1
+[  195562ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/telemetry/events:1
+[  195576ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/telemetry/events:1
+[  195592ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/telemetry/events:1
+[  195603ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/telemetry/events:1
+[  195614ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/telemetry/events:1
+[  195623ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/telemetry/events:1
+[  195632ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/telemetry/events:1
+[  195671ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://localhost:5961/api/junctions/QA2:1
+[  195945ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://localhost:5961/api/junctions/QA3:1
+[  196158ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://localhost:5961/api/junctions/QA4:1
+[  196528ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://localhost:5961/api/junctions/QA5:1
+[  211739ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://localhost:5961/api/junctions/QA6:1
+[  222659ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://localhost:5961/api/junctions/QA7:1
+[  232727ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://localhost:5961/api/junctions/QA8:1
+[  232817ms] [ERROR] Failed to load resource: the server responded with a status of 409 (Conflict) @ http://localhost:5961/api/junctions/QA8/commands:1
+[  232852ms] [ERROR] Failed to load resource: the server responded with a status of 409 (Conflict) @ http://localhost:5961/api/junctions/QA8/commands:1
+[  232959ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://localhost:5961/api/junctions/QA1:1
+[  233001ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/junctions/QA1/commands:1
+[  233010ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/junctions/QA1/commands:1
+[  233018ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/junctions/QA1/commands:1
+[  233027ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5961/api/junctions/QA1/commands:1
+[  233081ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://localhost:5961/api/junctions/QA9:1
+[  233437ms] [ERROR] Failed to load resource: the server responded with a status of 409 (Conflict) @ http://localhost:5961/api/junctions/QA9/commands:1
+[  234332ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://localhost:5961/api/junctions/QA10:1
+[  241827ms] [ERROR] Failed to load resource: the server responded with a status of 429 (Too Many Requests) @ http://localhost:5961/api/junctions/A/history?limit=50:1
+[  241862ms] [ERROR] Failed to load resource: the server responded with a status of 429 (Too Many Requests) @ http://localhost:5961/api/junctions/QA10:1
+[  251524ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://localhost:5961/api/junctions/QA11:1
+[  252514ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://localhost:5961/api/junctions/QA12:1

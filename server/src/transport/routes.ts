@@ -33,6 +33,7 @@ export function registerRoutes(app: FastifyInstance, { coordinator, store, contr
     reply.code(201);
     return coordinator.createJunction(b.id, b.name);
   });
+  app.delete<{ Params: { id: string } }>('/api/junctions/:id', { config: { perm: 'admin', ...strictConfig } }, async (req) => coordinator.closeJunction(req.params.id));
   app.get('/api/junctions', read, async () => coordinator.list());
   app.get<{ Params: { id: string } }>('/api/junctions/:id', read, async (req) => coordinator.get(req.params.id));
 

@@ -110,7 +110,7 @@ export function App() {
       <header className="topbar">
         <h1>Bay Interlock</h1>
         {barJunctions && barJunctions.length > 0 && (
-          <JunctionBar junctions={barJunctions} activeId={activeId} onSelect={setSelected} onCreated={onCreated} />
+          <JunctionBar junctions={barJunctions} activeId={activeId} onSelect={setSelected} onCreated={onCreated} onClosed={onChanged} />
         )}
         <button type="button" className="btn btn-ghost token-btn" aria-expanded={tokenOpen} aria-controls="auth-h" onClick={() => setTokenOpen((o) => !o)}>
           API token{auth.token ? ' (set)' : ''}
@@ -143,7 +143,7 @@ export function App() {
           )}
           {ready && snap.data && activeId && (
             <>
-              <Demo snap={snap.data} act={act} />
+              <Demo key={snap.data.id} snap={snap.data} act={act} />
               <Matrix junctionId={activeId} signature={signature} tick={tick} />
               <Waiting snap={snap.data} />
               <ControlPanel snap={snap.data} act={act} />
