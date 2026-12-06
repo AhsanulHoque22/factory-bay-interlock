@@ -1,0 +1,82 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: bay-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bay-api
+  labels: { app: bay-api }
+spec:
+  # SQLite is a single-writer file on a ReadWriteOnce volume. Two pods (including the
+  # overlap of a RollingUpdate) would open the same DB, so: one replica, strategy Recreate
+  # (old pod is stopped before the new one starts). Brief downtime on deploy is accepted;
+  # the engine recovers to ALL_RED on boot.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: { app: bay-api }
+  template:
+    metadata:
+      labels: { app: bay-api }
+    spec:
+      # SIGTERM triggers app.close(); give in-flight requests time, then SIGKILL.
+      terminationGracePeriodSeconds: 20
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: api
+          image: bay-api:latest   # replace with your registry path and an immutable tag
+          imagePullPolicy: IfNotPresent
+          ports:
+            - { name: http, containerPort: 3000 }
+          env:
+            - { name: HOST, value: "0.0.0.0" }
+            - { name: PORT, value: "3000" }
+            - { name: DB_PATH, value: /data/bay.db }
+          readinessProbe:
+            httpGet: { path: /api/health, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: { path: /api/health, port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: "1", memory: 384Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: bay-data }
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api   # the web image's nginx proxies to http://api:3000
+spec:
+  selector: { app: bay-api }
+  ports:
+    - { name: http, port: 3000, targetPort: http }

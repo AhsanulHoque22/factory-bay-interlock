@@ -1,0 +1,9 @@
+**/node_modules
+**/dist
+**/data
+.git
+docs
+scripts
+deploy/k8s
+*.md
+server/tests

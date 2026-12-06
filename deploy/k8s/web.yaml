@@ -1,0 +1,40 @@
+# Stateless static console (nginx serving web/dist, proxying /api to Service "api").
+# Stateless, so replicas may scale and rolling updates are fine. Put an Ingress or
+# LoadBalancer in front of Service "bay-web" (not included: cluster specific).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bay-web
+  labels: { app: bay-web }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: bay-web }
+  template:
+    metadata:
+      labels: { app: bay-web }
+    spec:
+      containers:
+        - name: web
+          image: bay-web:latest   # replace with your registry path and an immutable tag
+          imagePullPolicy: IfNotPresent
+          ports:
+            - { name: http, containerPort: 80 }
+          readinessProbe:
+            httpGet: { path: /, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /, port: http }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 20m, memory: 16Mi }
+            limits: { cpu: 200m, memory: 64Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bay-web
+spec:
+  selector: { app: bay-web }
+  ports:
+    - { name: http, port: 80, targetPort: http }

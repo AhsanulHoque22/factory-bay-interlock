@@ -1,0 +1,22 @@
+services:
+  api:
+    build: { context: ., target: api }
+    image: bay-api
+    restart: unless-stopped
+    ports: ["3000:3000"]
+    volumes: ["bay-data:/data"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    stop_grace_period: 15s
+  web:
+    build: { context: ., target: web }
+    image: bay-web
+    restart: unless-stopped
+    ports: ["8080:80"]
+    depends_on: [api]
+volumes:
+  bay-data:
