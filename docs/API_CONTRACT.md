@@ -90,3 +90,10 @@ Telemetry: `VEHICLE_ARRIVED`, `VEHICLE_CLEARED`, `DUPLICATE_IGNORED`, `IDEMPOTEN
 Signals: `COMMAND_SENT`, `ACK_APPLIED`, `ACK_IGNORED`, `STATE_CHANGED`, `ACK_TIMEOUT`, `NACK`, `CONTROLLER_OFFLINE`.
 Control: `MANUAL_GRANTED`, `MANUAL_REJECTED`, `MANUAL_EXPIRED`, `MANUAL_PREEMPTED_BY_EMERGENCY`, `RETURN_TO_AUTOMATIC`, `EMERGENCY_PREEMPTION`.
 Lifecycle: `JUNCTION_CREATED`, `CRASH_RECOVERY_STARTED`, `CRASH_RECOVERY_COMPLETE`, `DEGRADED_ENTERED`, `DEGRADED_CLEARED`.
+
+## Clarifications (resolved during the build)
+- History items: `direction` may be `null` (junction-level events); `mode` is always set (the junction mode at the time of the event).
+- A `VEHICLE_CLEARED` for a vehicle never seen returns `200 CLEARED_BEFORE_ARRIVED_TOMBSTONED`.
+- Junction ids match `^[A-Za-z0-9_-]{1,12}$`; names are 1 to 40 characters. Violations return `400 INVALID_PAYLOAD`.
+- `pendingCommand.purpose` is one of `TRANSITION | FAILSAFE | RECOVERY`.
+- The console polls `GET /api/junctions` every 3 s and `GET /api/junctions/:id` every 1 s.
