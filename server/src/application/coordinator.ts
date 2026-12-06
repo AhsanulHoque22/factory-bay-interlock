@@ -86,8 +86,8 @@ export interface CoordinatorDeps {
 /**
  * The application layer. Every state-changing input for junction J runs inside mutex(J):
  * load, apply, then ONE transaction (state + audit rows + processed_events). Only after the
- * commit are timers armed (still inside the lock, they are synchronous and cheap). SEND runs
- * after the lock is released (persist-then-send). Replies and timer fires re-enter via the mutex.
+ * commit are timers armed and SEND issued, both still inside the lock so send order equals commit order
+ * (persist-then-send; the controller reply is async). Replies and timer fires re-enter via the mutex.
  */
 export class Coordinator {
   private readonly mutex = new KeyedMutex();
@@ -293,7 +293,7 @@ export class Coordinator {
     });
   }
 
-  /** Post-commit effects in list order. Returns the SENDs for the caller to perform outside the lock. */
+  /** Post-commit effects in list order. Returns the SENDs, which the caller issues inside the lock after the commit. */
   private arm(id: string, effects: Effect[]): Array<Extract<Effect, { kind: 'SEND' }>> {
     const sends: Array<Extract<Effect, { kind: 'SEND' }>> = [];
     for (const e of effects) {
