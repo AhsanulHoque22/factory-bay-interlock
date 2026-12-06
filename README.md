@@ -347,4 +347,4 @@ Output I got from these calls (shortened): `{"status":"ok","junctions":0,...}`; 
 
 ## License
 
-No license file is included; this is an assessment submission.
+MIT, see [LICENSE](LICENSE).
