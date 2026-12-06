@@ -10,15 +10,15 @@ Other exports: `createJunctionState(id, name, nowMs)`, `queuesOf(vehicles)`, `la
 
 ## What the caller must do for every `apply`
 
-1. Serialise per junction (the keyed mutex). Read state, call `apply(state, input, clock.nowMs())`.
-2. In ONE database transaction: write `result.state`, insert every AUDIT effect (stamp the row with `result.state.mode/desired/actual`), commit.
-3. Only after the commit, execute the other effects in list order:
+1. Serialise per junction (the keyed mutex). Read the junction's in-memory aggregate (the coordinator holds the authoritative state; SQLite is loaded once at boot), call `apply(state, input, clock.nowMs())`.
+2. Stage ONE write-through unit into the store's group-commit transaction: write `result.state`, insert every AUDIT effect (stamp the row with `result.state.mode/desired/actual`). The unit is a savepoint, so a throw undoes only itself. The shared COMMIT happens once per event-loop turn (see docs/PERSISTENCE_AND_CONCURRENCY.md).
+3. Only after the shared COMMIT succeeded, in staging order, execute the other effects in list order:
    - `CANCEL_TIMERS`: cancel every timer you hold for this junction. SCHEDULEs that follow it in the same list are new.
    - `SCHEDULE {timer, afterMs, epoch}`: arm a timer. On fire, call `apply(state, {kind:'TIMER', timer, epoch}, now)` through the mutex. Always pass the epoch from the effect, never the current one. Stale epochs are dropped by the engine.
-   - `SEND {commandId, state, purpose}`: hand the command to the controller adapter, after the commit but still inside the per-junction lock (so send order equals commit order; the adapter's reply is asynchronous, so the lock is not held across its latency). A throw from the adapter is audited as `COMMAND_SEND_FAILED` and the ACK watchdog degrades the junction. Its reply (ACK, NACK, OFFLINE, or nothing) comes back as `{kind:'ACK', reply:{commandId, result, reportedState}}`. For ACK, `reportedState` is required (the adapter echoes the commanded state when healthy).
+   - `SEND {commandId, state, purpose}`: hand the command to the controller adapter right after the commit, in staging order (so send order equals commit order). The lock is already released and is never held across the adapter: a `send` that returns a promise is abandoned after `CONTROLLER_SEND_TIMEOUT_MS`. A throw from the adapter is audited as `COMMAND_SEND_FAILED` and the ACK watchdog degrades the junction. Its reply (ACK, NACK, OFFLINE, or nothing) comes back as `{kind:'ACK', reply:{commandId, result, reportedState}}`. For ACK, `reportedState` is required (the adapter echoes the commanded state when healthy).
 4. The event_id dedupe table is yours, before calling `apply`.
 5. Timers are not persisted. After a restart load the state and apply `{kind:'BOOT'}` exactly once, then run the effects it returns. Do not re-arm anything from before the crash.
-6. Persist the whole `JunctionState`, including the optional `recoveryCause` and `actualSince` (columns `recovery_cause`, `actual_since`; `openDb` adds them to older files). Write only the vehicle rows whose record object changed, and load vehicles as ACTIVE records plus the event's own vehicle (the sequence tracker reads no other record), so per-event cost does not grow with the tombstone count.
+6. Persist the whole `JunctionState`, including the optional `recoveryCause` and `actualSince` (columns `recovery_cause`, `actual_since`; `openDb` adds them to older files). Write only the vehicle rows whose record object changed, and keep ACTIVE records in memory and fetch the event's own vehicle record from SQLite only when it is not in memory (the sequence tracker reads no other record), so per-event cost does not grow with the tombstone count. Persistence also carries `junctions.version` (optimistic concurrency token, not part of `JunctionState`); schema changes go through the versioned migration list in `infrastructure/db.ts`.
 7. `JunctionState.vehicles` has no prototype (`newVehicleMap`, `copyVehicles`): vehicle ids such as `__proto__` or `constructor` are valid keys. Look up with `Object.hasOwn`, never spread the map.
 
 ## Inputs

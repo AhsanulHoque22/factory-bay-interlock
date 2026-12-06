@@ -290,30 +290,26 @@ describe('controller and coordinator hygiene', () => {
     expect((await snap(t)).modeReason).toBe('ACK_TIMEOUT');
   });
 
-  it('commands are handed to the controller while the junction lock is still held', async () => {
-    const t = await makeApp();
+  it('commands are handed to the controller only after the group COMMIT, and in commit order', async () => {
+    const t = await makeApp({ file: tmpDbFile() });
     await t.call('POST', '/api/junctions', { id: 'A', name: 'A' });
     const log: string[] = [];
     const realSend = t.controller.send.bind(t.controller);
     t.controller.send = (id, cmd, state) => {
-      log.push(`send ${state}`);
+      // no open batch at send time: the COMMIT that made this command durable has already happened
+      log.push(`send ${state} pending=${t.store.commitStats().pending}`);
       realSend(id, cmd, state);
     };
-    const realLoad = t.store.loadJunction.bind(t.store);
-    t.store.loadJunction = ((id: string, o?: any) => {
-      log.push('load');
-      return realLoad(id, o);
-    }) as typeof t.store.loadJunction;
     await t.call('POST', '/api/telemetry/events', ev({ vehicle_id: 'n1' }));
     log.length = 0;
-    // the 2 s timer issues NS_GREEN; a telemetry request queued behind it must load only after the send
+    // the 2 s timer issues NS_GREEN; a telemetry request queued behind it is staged after it and sent after it
     const advance = t.clock.advance(2000);
     const queued = t.call('POST', '/api/telemetry/events', ev({ vehicle_id: 'n2' }));
     await Promise.all([advance, queued]);
-    const iSend = log.indexOf('send NS_GREEN');
-    expect(iSend).toBeGreaterThanOrEqual(0);
-    // every load that follows the send's own load belongs to a later critical section
-    expect(log.slice(0, iSend).filter((x) => x === 'load').length).toBeLessThanOrEqual(2);
+    expect(log).toContain('send NS_GREEN pending=0');
+    expect(log.every((l) => l.endsWith('pending=0'))).toBe(true);
+    const rows = t.store.queryAudit('A', { eventType: 'COMMAND_SENT', limit: 500 }).items.reverse();
+    expect(rows.map((r) => r.details.state)).toEqual(log.map((l) => l.split(' ')[1]));
   });
 
   it('shutdown disposes the controller and later delayed replies are no-ops', async () => {

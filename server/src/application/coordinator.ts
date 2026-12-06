@@ -13,11 +13,13 @@ import {
   type Outcome,
   type TelemetryEvent,
 } from '../domain';
+import { copyVehicles, newVehicleMap } from '../domain/types';
 import type { Clock } from '../infrastructure/clock';
 import type { SimulatedController } from '../infrastructure/controller';
-import { hashPayload, type Store } from '../infrastructure/store';
+import { StoreConflictError, hashPayload, type Store } from '../infrastructure/store';
 import { KeyedMutex } from './keyedMutex';
 import { toSnapshot } from './snapshot';
+import { getStats, stats } from './stats';
 import { TimerRegistry } from './timers';
 
 const MAX_PENDING_REPLIES = 100;
@@ -64,13 +66,50 @@ const SEND_REJECTIONS: Record<string, [number, string]> = {
  * Bounded growth. CLEARED vehicle records (tombstones) older than `tombstoneRetentionMs` are deleted and
  * processed_events older than `eventRetentionMs` are pruned, every `every` runs per coordinator and on boot.
  * Tradeoff: a sequence replay older than the window for a purged vehicle id would be accepted as new.
+ * audit_logs is NOT pruned: it is the immutable compliance record (see Store.exportAudit and docs/OPERATIONS.md).
+ * Env: TOMBSTONE_RETENTION_MS, EVENT_TTL_MS, MAINTENANCE_EVERY.
  */
 export interface MaintenanceConfig {
   tombstoneRetentionMs: number;
   eventRetentionMs: number;
   every: number;
 }
+const envNum = (name: string, dflt: number): number => {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return dflt;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) throw new Error(`${name} must be a positive number, got "${raw}"`);
+  return n;
+};
+export const maintenanceFromEnv = (): MaintenanceConfig => ({
+  tombstoneRetentionMs: envNum('TOMBSTONE_RETENTION_MS', 3_600_000),
+  eventRetentionMs: envNum('EVENT_TTL_MS', 86_400_000),
+  every: envNum('MAINTENANCE_EVERY', 200),
+});
+/** Kept for importers: the defaults when no env override is set. */
 export const DEFAULT_MAINTENANCE: MaintenanceConfig = { tombstoneRetentionMs: 3_600_000, eventRetentionMs: 86_400_000, every: 200 };
+
+/**
+ * Concurrency limits. `maxQueuePerJunction`: requests that may be waiting for, holding, or awaiting the group commit of
+ * one junction at once; the next is rejected with 503 JUNCTION_BUSY instead of growing an unbounded promise chain.
+ * `controllerSendTimeoutMs`: a controller `send` that returns a promise and does not settle in time is abandoned
+ * (COMMAND_SEND_FAILED audit row); it is never awaited under the lock. Env: MAX_QUEUE_PER_JUNCTION, CONTROLLER_SEND_TIMEOUT_MS.
+ */
+export interface Limits {
+  maxQueuePerJunction: number;
+  controllerSendTimeoutMs: number;
+}
+export const limitsFromEnv = (): Limits => ({
+  maxQueuePerJunction: envNum('MAX_QUEUE_PER_JUNCTION', 500),
+  controllerSendTimeoutMs: envNum('CONTROLLER_SEND_TIMEOUT_MS', 2000),
+});
+
+/** Typed backpressure error: the transport's AppError handler already maps it to HTTP 503. */
+export class QueueFullError extends AppError {
+  constructor(readonly junctionId: string, readonly depth: number, readonly limit: number) {
+    super(503, 'JUNCTION_BUSY', `Junction ${junctionId} has ${depth} requests queued (limit ${limit}); retry shortly`);
+  }
+}
 
 export interface CoordinatorDeps {
   store: Store;
@@ -78,16 +117,32 @@ export interface CoordinatorDeps {
   controller: SimulatedController;
   config?: Config;
   maintenance?: Partial<MaintenanceConfig>;
-  /** Test seam: awaited inside the junction lock between load and commit, to prove the mutex serialises. */
+  limits?: Partial<Limits>;
+  /** Test seam: awaited inside the junction lock between reading the state and staging the write, to prove the mutex serialises. */
   yieldInLock?: (junctionId: string) => Promise<void>;
   onError?: (msg: string, err: unknown) => void;
+  /** Called once if a second writer is detected (optimistic version conflict). The process should exit; writes are already refused. */
+  onFatal?: (err: Error) => void;
+}
+
+interface Staged<T> {
+  value: T;
+  durable: Promise<void>;
 }
 
 /**
- * The application layer. Every state-changing input for junction J runs inside mutex(J):
- * load, apply, then ONE transaction (state + audit rows + processed_events). Only after the
- * commit are timers armed and SEND issued, both still inside the lock so send order equals commit order
- * (persist-then-send; the controller reply is async). Replies and timer fires re-enter via the mutex.
+ * The application layer: an actor per junction. The authoritative state of each junction is an in-memory aggregate
+ * (`states`), loaded from SQLite once at boot (or on creation) and never reloaded except to recover from a failed commit.
+ * SQLite is the write-through log: every input runs in mutex(J) as read-memory, apply, then STAGE the writes
+ * (state + audit rows + processed_events) into the store's open group-commit transaction and update memory.
+ * The lock is released at that point. The request is answered, and timers are armed and SEND is issued, only after the
+ * shared COMMIT (fsync) succeeded, in staging order: persist-then-send, and send order equals commit order.
+ * A COMMIT failure rolls the whole batch back, rejects its requests, runs none of their effects, and reloads the
+ * affected junctions from disk.
+ *
+ * The critical section contains no external I/O and, in production, no await at all (the `yieldInLock` seam is test only).
+ * The mutex therefore guarantees per-junction ordering and is where queue depth and wait time are measured; the unit
+ * tests prove it holds when an await is injected.
  */
 export class Coordinator {
   private readonly mutex = new KeyedMutex();
@@ -95,35 +150,58 @@ export class Coordinator {
   private readonly cfg: Config;
   private readonly startedAt: number;
   private closed = false;
+  private fenced: Error | null = null;
   private readonly maint: MaintenanceConfig;
+  private readonly lim: Limits;
   private runs = 0;
   private readonly delayedReplies = new Map<string, number>();
+  /** The in-memory aggregates. ACTIVE vehicles only; tombstones live in SQLite and are fetched by id when an event needs one. */
+  private readonly states = new Map<string, JunctionState>();
+  private readonly depth = new Map<string, number>();
+  /** Bumped when a junction's memory is reloaded behind the lock's back (failed COMMIT). */
+  private readonly gen = new Map<string, number>();
 
   constructor(private readonly deps: CoordinatorDeps) {
     this.timers = new TimerRegistry(deps.clock);
     this.cfg = deps.config ?? DEFAULT_CONFIG;
     this.startedAt = deps.clock.nowMs();
-    this.maint = { ...DEFAULT_MAINTENANCE, ...deps.maintenance };
+    this.maint = { ...maintenanceFromEnv(), ...deps.maintenance };
+    this.lim = { ...limitsFromEnv(), ...deps.limits };
+    deps.store.onCommit = (c) => stats.commit(c);
   }
 
-  // ---- reads (synchronous, lock-free: better-sqlite3 is single-threaded) ----
+  // ---- reads: served from memory, never touch the write path, never take the mutex ----
+  // The state objects are immutable and replaced atomically, so a read sees a whole state. It may be at most one
+  // group-commit window (a few ms) ahead of the disk; an ACKNOWLEDGED write is always already durable.
 
   view(st: JunctionState) {
     return toSnapshot(st, this.deps.clock.nowMs(), this.deps.controller.getBehavior(st.id), this.cfg);
   }
   list() {
-    return this.deps.store.listJunctions({ activeOnly: true }).map((s) => this.view(s));
+    return [...this.states.values()].map((s) => this.view(s));
   }
   get(id: string) {
-    const st = this.deps.store.loadJunction(id, { activeOnly: true });
+    const st = this.states.get(id);
     if (!st) throw notFound(id);
     return this.view(st);
   }
   health() {
     return {
       status: 'ok' as const,
-      junctions: this.deps.store.junctionIds().length,
+      junctions: this.states.size,
       uptimeSec: Math.max(0, Math.floor((this.deps.clock.nowMs() - this.startedAt) / 1000)),
+    };
+  }
+
+  /** Application counters plus the store's commit and audit figures (a plain object the transport can serialise). */
+  stats() {
+    return {
+      ...getStats(),
+      store: this.deps.store.commitStats(),
+      audit: this.deps.store.auditStats(),
+      queues: Object.fromEntries(this.depth),
+      junctions: this.states.size,
+      fenced: this.fenced !== null,
     };
   }
 
@@ -131,13 +209,17 @@ export class Coordinator {
 
   /** BOOT every persisted junction exactly once. Timers are never restored. */
   async boot(): Promise<void> {
-    this.maintain(this.deps.store.junctionIds());
-    for (const id of this.deps.store.junctionIds()) {
-      await this.run(id, (s, now) => {
-        const r = apply(s, { kind: 'BOOT' }, now, this.cfg);
-        return { result: r, value: undefined };
-      });
-    }
+    const ids = this.deps.store.junctionIds();
+    for (const id of ids) this.states.set(id, this.deps.store.loadJunction(id, { activeOnly: true })!);
+    await this.deps.store.stage(() => this.maintain(ids)).durable;
+    await Promise.all(
+      ids.map((id) =>
+        this.run(id, (s, now) => {
+          const r = apply(s, { kind: 'BOOT' }, now, this.cfg);
+          return { result: r, value: undefined };
+        }),
+      ),
+    );
   }
 
   shutdown(): void {
@@ -145,6 +227,12 @@ export class Coordinator {
     this.timers.cancelEverything();
     this.deps.controller.dispose();
     this.delayedReplies.clear();
+    try {
+      this.deps.store.flush(); // answer and persist whatever is already staged
+    } catch (e) {
+      this.fail('final flush failed', e);
+    }
+    this.deps.store.closeReaders();
   }
 
   /**
@@ -155,22 +243,26 @@ export class Coordinator {
    * the engine's own, once the 2 s all-red hold (counted from creation) has elapsed.
    */
   createJunction(id: string | undefined, name: string): Promise<ReturnType<Coordinator['view']>> {
-    return this.mutex.runExclusive('__create__', () => {
+    return this.mutex.runExclusive('__create__', async () => {
+      this.assertWritable();
       const { store, clock, controller } = this.deps;
-      const taken = new Set(store.junctionIds());
+      const taken = new Set(this.states.keys());
       if (id !== undefined && taken.has(id)) throw new AppError(409, 'JUNCTION_EXISTS', `Junction ${id} already exists`);
       if (taken.size >= MAX_JUNCTIONS) throw new AppError(409, 'JUNCTION_LIMIT', `At most ${MAX_JUNCTIONS} junctions are supported`);
       const jid = id ?? nextFreeId(taken);
       const now = clock.nowMs();
       const st = createJunctionState(jid, name, now);
-      store.transaction(() => {
+      const staged = this.stageWrite(() => {
         store.saveJunction(st);
         store.appendAudit({
           junctionId: jid, eventType: 'JUNCTION_CREATED', direction: null, mode: st.mode,
           desiredState: st.desired, actualState: st.actual, details: { name }, createdAt: now,
         });
+      }, () => {
+        controller.getBehavior(jid);
+        this.states.set(jid, st);
       });
-      controller.getBehavior(jid);
+      await staged.durable;
       return this.view(st);
     });
   }
@@ -178,7 +270,7 @@ export class Coordinator {
   // ---- inputs ----
 
   async ingestTelemetry(req: TelemetryRequest): Promise<{ status: TelemetryStatus; junction_id: string }> {
-    const id = req.junctionId ?? this.deps.store.junctionIds()[0];
+    const id = req.junctionId ?? this.states.keys().next().value;
     if (!id) throw new AppError(404, 'JUNCTION_NOT_FOUND', 'No junction exists');
     const status = await this.run<TelemetryStatus>(id, (st, now) => {
       const rec = this.deps.store.recordEvent(req.event.eventId, id, hashPayload({ ...req.payload, junction_id: id }), now);
@@ -190,10 +282,11 @@ export class Coordinator {
         };
       }
       const r = apply(st, { kind: 'TELEMETRY', event: req.event }, now, this.cfg);
-      // Throwing inside the transaction rolls back the processed_events row too.
+      // Throwing inside the staged write rolls back the processed_events row too.
       if (r.outcome.code === 'INVALID') throw new AppError(400, 'INVALID_PAYLOAD', r.outcome.detail ?? 'Invalid telemetry event');
       return { result: r, value: r.outcome.code as TelemetryStatus };
     }, req.event.vehicleId);
+    stats.event(status === 'DUPLICATE_IGNORED');
     return { status, junction_id: id };
   }
 
@@ -244,23 +337,86 @@ export class Coordinator {
 
   // ---- machinery ----
 
+  private assertWritable(): void {
+    if (this.closed) throw new AppError(503, 'SHUTTING_DOWN', 'Server is shutting down');
+    if (this.fenced || this.deps.store.isFenced) throw new AppError(503, 'WRITER_CONFLICT', 'Another process has written this database; this server refuses to write and must be restarted');
+  }
+
+  /** Store.stage with writer-conflict handling: a version conflict fences this process for good. */
+  private stageWrite<T>(fn: () => T, after?: () => void, onFail?: (e: unknown) => void): Staged<T> {
+    try {
+      return this.deps.store.stage(fn, after, onFail);
+    } catch (e) {
+      if (e instanceof StoreConflictError) {
+        this.fenced = e;
+        stats.conflict();
+        this.fail('writer conflict: another process wrote this database', e);
+        this.deps.onFatal?.(e);
+        throw new AppError(503, 'WRITER_CONFLICT', e.message);
+      }
+      throw e;
+    }
+  }
+
   /** `vehicleId`: the one vehicle whose record (even CLEARED) the step reads. All other tombstones stay in the database. */
   private async run<T>(id: string, fn: (st: JunctionState, now: number) => Step<T>, vehicleId?: string): Promise<T> {
-    if (this.closed) throw new AppError(503, 'SHUTTING_DOWN', 'Server is shutting down');
-    return this.mutex.runExclusive(id, async () => {
-      const { store, clock } = this.deps;
-      if (++this.runs % this.maint.every === 0) this.maintain([id]);
-      const st = store.loadJunction(id, { activeOnly: true, ...(vehicleId !== undefined ? { vehicleId } : {}) });
+    this.assertWritable();
+    const queued = this.depth.get(id) ?? 0;
+    if (queued >= this.lim.maxQueuePerJunction) {
+      stats.busy();
+      throw new QueueFullError(id, queued, this.lim.maxQueuePerJunction);
+    }
+    this.depth.set(id, queued + 1);
+    stats.depth(queued + 1);
+    const enqueuedAt = process.hrtime.bigint();
+    try {
+      const staged = await this.mutex.runExclusive(id, () => this.critical(id, fn, vehicleId, enqueuedAt));
+      await staged.durable; // resolves after COMMIT and after this request's timers/SEND ran
+      return staged.value;
+    } finally {
+      const left = (this.depth.get(id) ?? 1) - 1;
+      if (left <= 0) this.depth.delete(id);
+      else this.depth.set(id, left);
+    }
+  }
+
+  /** Inside mutex(id). Reads memory, applies, stages the write-through, swaps the in-memory state. */
+  private async critical<T>(id: string, fn: (st: JunctionState, now: number) => Step<T>, vehicleId: string | undefined, enqueuedAt: bigint): Promise<Staged<T>> {
+    stats.wait(Number(process.hrtime.bigint() - enqueuedAt) / 1e6);
+    this.assertWritable();
+    let st = this.states.get(id);
+    if (!st) throw notFound(id);
+    const gen = this.gen.get(id) ?? 0;
+    if (this.deps.yieldInLock) await this.deps.yieldInLock(id); // test seam: models an await between read and write
+    this.assertWritable();
+    const { store, clock } = this.deps;
+    // `st` was read BEFORE the yield on purpose: if the mutex were removed, a concurrent step would be lost and the
+    // serializability tests would fail. The only legitimate change under the lock is recover() after a failed COMMIT.
+    if ((this.gen.get(id) ?? 0) !== gen) {
+      st = this.states.get(id);
       if (!st) throw notFound(id);
-      if (this.deps.yieldInLock) await this.deps.yieldInLock(id);
-      const now = clock.nowMs();
-      const step = store.transaction(() => {
-        const s = fn(st, now);
-        const post = s.result?.state ?? st;
-        if (s.result && s.result.state !== st) store.saveJunction(s.result.state, st);
+    }
+    const now = clock.nowMs();
+    let base = st;
+    if (vehicleId !== undefined && !(vehicleId in st.vehicles)) {
+      const rec = store.loadVehicle(id, vehicleId); // a tombstone (CLEARED) the sequence tracker must see
+      if (rec) {
+        const vs = copyVehicles(st.vehicles);
+        vs[vehicleId] = rec;
+        base = { ...st, vehicles: vs };
+      }
+    }
+    let step!: Step<T>;
+    let post = base;
+    const staged = this.stageWrite(
+      () => {
+        if (++this.runs % this.maint.every === 0) this.maintain([id]);
+        step = fn(base, now);
+        post = step.result?.state ?? base;
+        if (step.result && step.result.state !== base) store.saveJunction(step.result.state, base);
         const rows = [
-          ...(s.result?.effects.filter((e): e is Extract<Effect, { kind: 'AUDIT' }> => e.kind === 'AUDIT') ?? []),
-          ...(s.audits ?? []),
+          ...(step.result?.effects.filter((e): e is Extract<Effect, { kind: 'AUDIT' }> => e.kind === 'AUDIT') ?? []),
+          ...(step.audits ?? []),
         ];
         for (const a of rows) {
           store.appendAudit({
@@ -268,56 +424,117 @@ export class Coordinator {
             desiredState: post.desired, actualState: post.actual, details: 'details' in a ? a.details : {}, createdAt: now,
           });
         }
-        return s;
-      });
-      // Persist-then-send, still inside the lock so send order equals commit order. The controller's
-      // reply is asynchronous, so the lock is never held across the controller's latency.
-      const sends = step.result ? this.arm(id, step.result.effects) : [];
-      if (!this.closed) {
-        for (const e of sends) {
-          try {
-            this.deps.controller.send(id, e.commandId, e.state);
-          } catch (err) {
-            this.fail('controller send failed', err);
-            const post = step.result!.state;
-            store.transaction(() =>
-              store.appendAudit({
-                junctionId: id, eventType: 'COMMAND_SEND_FAILED', direction: null, mode: post.mode, desiredState: post.desired,
-                actualState: post.actual, details: { commandId: e.commandId, state: e.state, error: String((err as Error)?.message ?? err) }, createdAt: clock.nowMs(),
-              }),
-            );
-          }
-        }
-      }
-      return step.value;
-    });
+        return step.value;
+      },
+      () => this.afterCommit(id, base, post, step),
+      () => this.recover(id),
+    );
+    this.states.set(id, post === base ? st : post.vehicles === st.vehicles ? post : activeOnly(post));
+    return { value: staged.value, durable: staged.durable };
   }
 
-  /** Post-commit effects in list order. Returns the SENDs, which the caller issues inside the lock after the commit. */
-  private arm(id: string, effects: Effect[]): Array<Extract<Effect, { kind: 'SEND' }>> {
+  /** Post-commit, in staging order: transition counters, timers, then SEND. Runs inside Store.flush, outside any lock. */
+  private afterCommit(id: string, before: JunctionState, post: JunctionState, step: Step<unknown>): void {
+    if (post.desired !== before.desired) stats.transition();
+    if (post.mode === 'DEGRADED' && before.mode !== 'DEGRADED') stats.degraded();
+    if (this.closed || !step.result) return;
+    const sends = this.arm(id, step.result.effects, post.mode !== 'DEGRADED');
+    for (const e of sends) this.sendOne(id, e, post);
+  }
+
+  /** The batch holding this junction's staged write failed to COMMIT: memory is ahead of disk, so reload the committed state. */
+  private recover(id: string): void {
+    this.gen.set(id, (this.gen.get(id) ?? 0) + 1);
+    try {
+      const fresh = this.deps.store.loadJunction(id, { activeOnly: true });
+      if (fresh) this.states.set(id, fresh);
+      else this.states.delete(id);
+    } catch (e) {
+      this.states.delete(id);
+      this.fail('could not reload a junction after a failed commit', e);
+    }
+  }
+
+  /**
+   * The controller call, outside every lock. A sync throw, a rejected promise, or a promise that does not settle within
+   * `controllerSendTimeoutMs` each become one COMMAND_SEND_FAILED audit row; the lock is never involved.
+   */
+  private sendOne(id: string, e: Extract<Effect, { kind: 'SEND' }>, post: JunctionState): void {
+    let done = false;
+    const failed = (err: unknown, timeout: boolean) => {
+      if (done) return;
+      done = true;
+      stats.sendFailure(timeout);
+      this.fail(timeout ? 'controller send timed out' : 'controller send failed', err);
+      if (this.closed) return;
+      try {
+        this.stageWrite(() =>
+          this.deps.store.appendAudit({
+            junctionId: id, eventType: 'COMMAND_SEND_FAILED', direction: null, mode: post.mode, desiredState: post.desired,
+            actualState: post.actual, details: { commandId: e.commandId, state: e.state, error: String((err as Error)?.message ?? err) }, createdAt: this.deps.clock.nowMs(),
+          }),
+        );
+      } catch (auditErr) {
+        this.fail('could not record COMMAND_SEND_FAILED', auditErr);
+      }
+    };
+    try {
+      const r: unknown = this.deps.controller.send(id, e.commandId, e.state);
+      if (r && typeof (r as PromiseLike<unknown>).then === 'function') {
+        const h = this.deps.clock.setTimeout(() => failed(new Error(`controller send timed out after ${this.lim.controllerSendTimeoutMs} ms`), true), this.lim.controllerSendTimeoutMs);
+        (r as PromiseLike<unknown>).then(
+          () => { done = true; this.deps.clock.clearTimeout(h); },
+          (err) => { this.deps.clock.clearTimeout(h); failed(err, false); },
+        );
+      }
+    } catch (err) {
+      failed(err, false);
+    }
+  }
+
+  /** Post-commit effects in list order. Returns the SENDs, which the caller issues right after. */
+  private arm(id: string, effects: Effect[], dedupeAllRed: boolean): Array<Extract<Effect, { kind: 'SEND' }>> {
     const sends: Array<Extract<Effect, { kind: 'SEND' }>> = [];
     for (const e of effects) {
       if (e.kind === 'CANCEL_TIMERS') this.timers.cancelAll(id);
       else if (e.kind === 'SCHEDULE') {
-        const dedupe = e.timer === 'MIN_GREEN_EXPIRED' || e.timer === 'STARVATION_CHECK' ? `${e.timer}:${e.epoch}` : undefined;
+        // Recheck timers fire into settle(), which re-evaluates and re-arms what is still needed, so one per (kind, epoch) is
+        // enough: without this, N arrivals during the all-red hold armed N ALL_RED_DONE timers that all fired at its end
+        // (a burst of N lock round trips). ALL_RED_DONE is not a pure recheck while DEGRADED (recovery waits on it), so it is
+        // deduped only in AUTOMATIC/MANUAL/EMERGENCY.
+        const recheck = e.timer === 'MIN_GREEN_EXPIRED' || e.timer === 'STARVATION_CHECK' || (e.timer === 'ALL_RED_DONE' && dedupeAllRed);
+        const dedupe = recheck ? `${e.timer}:${e.epoch}` : undefined;
         this.timers.arm(id, e.afterMs, () => this.onTimer(id, { kind: 'TIMER', timer: e.timer, epoch: e.epoch }), dedupe);
       } else if (e.kind === 'SEND') sends.push(e);
     }
     return sends;
   }
 
-  /** Opportunistic cleanup, see MaintenanceConfig. Cheap: two indexed DELETEs. */
+  /** Opportunistic cleanup, see MaintenanceConfig. Cheap: indexed DELETEs, inside the caller's staged write (no extra commit). */
   private maintain(ids: string[]): void {
     const now = this.deps.clock.nowMs();
-    this.deps.store.transaction(() => {
-      for (const id of ids) this.deps.store.purgeCleared(id, now - this.maint.tombstoneRetentionMs);
-      this.deps.store.pruneEvents(now - this.maint.eventRetentionMs);
-    });
+    for (const id of ids) this.deps.store.purgeCleared(id, now - this.maint.tombstoneRetentionMs);
+    this.deps.store.pruneEvents(now - this.maint.eventRetentionMs);
   }
 
   private fail(msg: string, err: unknown): void {
     (this.deps.onError ?? ((m, e) => console.error(m, e)))(msg, err);
   }
+}
+
+/** Drop non-ACTIVE vehicle records (tombstones stay in SQLite) so memory holds exactly what a hot-path load used to. */
+function activeOnly(s: JunctionState): JunctionState {
+  let clean = true;
+  for (const v of Object.values(s.vehicles)) {
+    if (v.status !== 'ACTIVE') {
+      clean = false;
+      break;
+    }
+  }
+  if (clean) return s;
+  const vs = newVehicleMap();
+  for (const v of Object.values(s.vehicles)) if (v.status === 'ACTIVE') vs[v.vehicleId] = v;
+  return { ...s, vehicles: vs };
 }
 
 const notFound = (id: string) => new AppError(404, 'JUNCTION_NOT_FOUND', `Junction ${id} not found`);

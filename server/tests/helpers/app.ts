@@ -16,7 +16,9 @@ export function tmpDbFile(): string {
 
 export async function makeApp(opts: { file?: string; clock?: FakeClock } = {}): Promise<TestApp> {
   const clock = opts.clock ?? new FakeClock();
-  const db = openDb(opts.file ?? ':memory:');
+  // guard:false: these tests simulate a crash by reopening the file in the SAME process without closing it; the
+  // single-writer guard is covered by storeDurability.test.ts and the child-process crash test.
+  const db = openDb(opts.file ?? ':memory:', { guard: false });
   const built = await buildApp({ clock, db });
   return Object.assign(built, {
     clock,

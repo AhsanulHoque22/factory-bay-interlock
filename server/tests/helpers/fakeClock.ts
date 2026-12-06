@@ -51,6 +51,12 @@ export class FakeClock implements Clock {
   }
 }
 
+/**
+ * Microtasks, then one macrotask turn (the store's group commit flushes on setImmediate), then microtasks again for the
+ * work the commit releases (timers armed, SEND issued, the controller's own reply scheduling).
+ */
 async function flush(): Promise<void> {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  await new Promise<void>((r) => setImmediate(r));
   for (let i = 0; i < 20; i++) await Promise.resolve();
 }
