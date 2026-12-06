@@ -35,7 +35,7 @@ describe('spec 3A/3B: vehicle priority (TRUCK > FORKLIFT > EMPLOYEE_VEHICLE) dec
 describe('FINDING: the first arrival freezes the target during the idle all-red hold', () => {
   // Production behaviour (settleAllRed): `else if (st.targetPhase) want = st.targetPhase`. The first arrival on an idle
   // ALL_RED junction sets targetPhase, so a much heavier queue arriving within the 2 s hold is never re-scored.
-  it.fails('three trucks on EAST arriving 1 ms after one employee vehicle on NORTH should win the first green', async () => {
+  it('three trucks on EAST arriving 1 ms after one employee vehicle on NORTH should win the first green', async () => {
     const t = await fresh();
     await post(t, ev({ vehicle_id: 'n', vehicle_type: 'EMPLOYEE_VEHICLE', direction: 'NORTH' }));
     for (let i = 0; i < 3; i++) await post(t, ev({ vehicle_id: `t${i}`, vehicle_type: 'TRUCK', direction: 'EAST' }));

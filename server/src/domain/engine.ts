@@ -229,15 +229,20 @@ function settleGreen(c: Ctx) {
 function settleAllRed(c: Ctx) {
   const st = c.st;
   let want: Phase | null;
+  let idlePick = false;
   if (st.mode === 'MANUAL' && st.manual) want = st.manual.phase;
   else if (st.mode === 'EMERGENCY') want = pickEmergencyPhase(st); // green is not issued yet, so an emergency may still retarget
   else if (st.targetPhase) want = st.targetPhase; // frozen once ALL_RED began
-  else want = pickFromAllRed(st, c.now, c.cfg);
+  else {
+    want = pickFromAllRed(st, c.now, c.cfg);
+    idlePick = true;
+  }
   if (!want) {
     st.targetPhase = null;
     return;
   }
-  st.targetPhase = want;
+  // An idle pick is not frozen: until green is issued a heavier arrival may still win. Only a clearance target is sticky.
+  st.targetPhase = idlePick ? null : want;
   if (st.allRedSince === null) st.allRedSince = c.now; // legacy row: be conservative
   if (!canIssueGreen(st, want, c.now, c.cfg)) {
     const remaining = c.cfg.ALL_RED_MS - (c.now - st.allRedSince);
