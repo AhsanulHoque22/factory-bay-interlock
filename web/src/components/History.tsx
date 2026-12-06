@@ -146,7 +146,7 @@ export function History({ junctionId, signature, tick }: { junctionId: string; s
   return (
     <details className="sec" id="history" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary className="sec-head">
-        <span className="sec-n" aria-hidden="true">7</span>
+        <span className="sec-n" aria-hidden="true">8</span>
         <div>
           <h2>History: the audit log</h2>
           <p className="desc">Every event the backend recorded, newest first. Refreshes when something changes (at most every 10 s), not on a timer.</p>

@@ -12,7 +12,7 @@ import { orderVehicles } from '../list';
 
 function Lease({ snap, skew }: { snap: Snapshot; skew: RefObject<number> }) {
   const now = useNow(250);
-  if (!snap.manual) return <>None. An operator can take manual green in section 4.</>;
+  if (!snap.manual) return <>None. An operator can take manual green in section 5.</>;
   const left = snap.manual.expiresAt - (now + skew.current);
   return (
     <span>
@@ -49,7 +49,7 @@ export function LiveJunction({ snap, skew }: { snap: Snapshot; skew: RefObject<n
           <dt>Simulated controller</dt>
           <dd>
             <span><code>{snap.controller.behavior}</code>, reply delay {snap.controller.delayMs} ms</span>
-            <span className="hint">The fake hardware that answers lamp commands. Break it in section 5.</span>
+            <span className="hint">The fake hardware that answers lamp commands. Break it in section 6.</span>
           </dd>
         </div>
       </dl>
@@ -82,7 +82,7 @@ function Scores({ snap }: { snap: Snapshot }) {
 export function Waiting({ snap }: { snap: Snapshot }) {
   const lim = useLimited(orderVehicles(snap.activeVehicles));
   return (
-    <Section n={2} id="waiting" title="What is waiting" desc="Vehicles that have arrived and not yet cleared. These queues decide which side gets green.">
+    <Section n={3} id="waiting" title="What is waiting" desc="Vehicles that have arrived and not yet cleared. These queues decide which side gets green.">
       <ul className="chips">
         {DIRECTIONS.map((d) => {
           const vs = snap.activeVehicles.filter((v) => v.direction === d);
@@ -102,7 +102,7 @@ export function Waiting({ snap }: { snap: Snapshot }) {
         <Scores snap={snap} />
         <div>
           <h3>Waiting vehicles</h3>
-          {lim.total === 0 ? <p className="muted">No vehicles are waiting. Add some in section 3.</p> : (
+          {lim.total === 0 ? <p className="muted">No vehicles are waiting. Add some in section 4.</p> : (
             <>
             <div className="table-wrap" id="waiting-table">
               <table>

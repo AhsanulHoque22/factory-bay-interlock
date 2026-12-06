@@ -181,7 +181,7 @@ export function matrixRows({ acc, audit, tally, elapsedMs }: RowInput): Row[] {
   const sent = tally.dupSent + tally.staleSent;
   rows.push({
     id: 'idempotency', criterion: 'Idempotency (retries and late messages)',
-    measured: sent === 0 ? 'use the duplicate and stale buttons in section 3' : `duplicates ${tally.dupIgnored} of ${tally.dupSent} ignored, stale ${tally.staleIgnored} of ${tally.staleSent} ignored`,
+    measured: sent === 0 ? 'use the duplicate and stale buttons in section 4' : `duplicates ${tally.dupIgnored} of ${tally.dupSent} ignored, stale ${tally.staleIgnored} of ${tally.staleSent} ignored`,
     target: 'every one ignored', status: badge(sent === 0, tally.dupIgnored === tally.dupSent && tally.staleIgnored === tally.staleSent),
   });
 

@@ -144,12 +144,12 @@ export function App() {
           {ready && snap.data && activeId && (
             <>
               <Demo key={snap.data.id} snap={snap.data} act={act} />
+              <EvalSuite />
               <Matrix junctionId={activeId} signature={signature} tick={tick} />
               <Waiting snap={snap.data} />
               <ControlPanel snap={snap.data} act={act} />
               <StressTest junctionId={activeId} onChanged={onChanged} />
               <History junctionId={activeId} signature={signature} tick={tick} />
-              <EvalSuite />
             </>
           )}
         </div>

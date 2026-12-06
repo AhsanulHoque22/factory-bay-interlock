@@ -73,7 +73,7 @@ export function describeStatus(s: Snapshot, serverNow: number): Status {
       tone: 'err',
       headline: `EMERGENCY: vehicle ${em.vehicleId} (${em.direction}) is holding the junction.`,
       detail: `${AXIS_NAME[axisOf(em.direction)]} has priority green. Normal scheduling and manual requests are refused until it clears.`,
-      next: `Clear it with the Clear button next to ${em.vehicleId} in section 3 (it sends VEHICLE_CLEARED) to release the junction.`,
+      next: `Clear it with the Clear button next to ${em.vehicleId} in section 4 (it sends VEHICLE_CLEARED) to release the junction.`,
     };
   }
 
@@ -86,10 +86,10 @@ export function describeStatus(s: Snapshot, serverNow: number): Status {
       next: s.modeReason === 'RECOVERY'
         ? 'Recovery is running. It resumes automatic mode after a fresh acknowledgement and a 2 s all-red hold.'
         : fixed && s.controllerStatus !== 'ONLINE'
-          ? 'The controller now answers normally. Wait for its status to show ONLINE (the junction retries all red), then press Return to automatic in section 4.'
+          ? 'The controller now answers normally. Wait for its status to show ONLINE (the junction retries all red), then press Return to automatic in section 5.'
           : fixed
-          ? 'The controller is ONLINE again. Press Return to automatic in section 4.'
-          : 'Fix the controller (set AUTO_ACK in section 5) then press Return to automatic in section 4.',
+          ? 'The controller is ONLINE again. Press Return to automatic in section 5.'
+          : 'Fix the controller (set AUTO_ACK in section 6) then press Return to automatic in section 5.',
     };
   }
 
@@ -101,7 +101,7 @@ export function describeStatus(s: Snapshot, serverNow: number): Status {
       tone: 'info',
       headline: `MANUAL: ${who} holds green for ${m ? AXIS_NAME[m.phase] : 'one side'}.`,
       detail: `Automatic scheduling is paused. Lease time left: ${left}.`,
-      next: 'Press Return to automatic in section 4 to hand control back, or wait for the lease to expire.',
+      next: 'Press Return to automatic in section 5 to hand control back, or wait for the lease to expire.',
     };
   }
 

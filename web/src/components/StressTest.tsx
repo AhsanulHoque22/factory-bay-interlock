@@ -43,7 +43,7 @@ export function StressTest({ junctionId, onChanged }: { junctionId: string; onCh
   };
 
   return (
-    <Section n={6} id="stress" title="Stress test" desc="Fires five conflicting requests at the same instant. Conflicts and ignored duplicates are expected, safe outcomes.">
+    <Section n={7} id="stress" title="Stress test" desc="Fires five conflicting requests at the same instant. Conflicts and ignored duplicates are expected, safe outcomes.">
       <ol className="plain">
         <li>A truck arrives from the north.</li>
         <li>The exact same event again (duplicate).</li>

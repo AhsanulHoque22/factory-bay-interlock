@@ -47,7 +47,7 @@ export function ControlPanel({ snap, act }: Props) {
 
   return (
     <>
-      <Section n={3} id="try" title="Try it: simulate traffic" desc="Pretend to be the vehicle sensors. Each button sends one telemetry event, exactly as a real sensor would.">
+      <Section n={4} id="try" title="Try it: simulate traffic" desc="Pretend to be the vehicle sensors. Each button sends one telemetry event, exactly as a real sensor would.">
         <div className="row">
           <label>
             Direction it comes from
@@ -119,7 +119,7 @@ export function ControlPanel({ snap, act }: Props) {
         )}
       </Section>
 
-      <Section n={4} id="override" title="Operator override" desc="Take the lights by hand for a limited time. The lease stops anyone else from taking over meanwhile.">
+      <Section n={5} id="override" title="Operator override" desc="Take the lights by hand for a limited time. The lease stops anyone else from taking over meanwhile.">
         <div className="row">
           <label>
             Give green to
@@ -149,8 +149,8 @@ export function ControlPanel({ snap, act }: Props) {
         </div>
       </Section>
 
-      <Section n={5} id="break" title="Break the controller" desc="The controller is the hardware that switches the lamps. Pick how this simulated one misbehaves, then cause a lamp change to see the junction react.">
-        <p className="hint">A fault only shows when the next lamp command is sent. To trigger one now, request a manual green (section 4) for the side that is not green.</p>
+      <Section n={6} id="break" title="Break the controller" desc="The controller is the hardware that switches the lamps. Pick how this simulated one misbehaves, then cause a lamp change to see the junction react.">
+        <p className="hint">A fault only shows when the next lamp command is sent. To trigger one now, request a manual green (section 5) for the side that is not green.</p>
         <label className="narrow">
           Reply delay in ms (optional)
           <input type="number" min={0} step={100} value={delay} onChange={(e) => setDelay(e.target.value)} aria-invalid={delayInvalid} placeholder="default" inputMode="numeric" />
