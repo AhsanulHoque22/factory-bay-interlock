@@ -1,0 +1,75 @@
+name: ci
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      # Supply chain gate: fails on high or critical advisories in production dependencies.
+      - run: npm audit --omit=dev --audit-level=high
+
+  drills:
+    # Boots the real server (tsx mode, temp SQLite, token auth on) and runs the crash and load drills against it.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - name: Crash and load drills
+        env:
+          MODE: tsx
+        run: |
+          export BAY_TOKEN="ci-$(openssl rand -hex 24)"
+          echo "::add-mask::$BAY_TOKEN"
+          node scripts/chaos/crash-drill.mjs
+          node scripts/chaos/load-drill.mjs
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      # Docker's default image format keeps HEALTHCHECK. With podman/buildah use `--format docker` or the instruction is dropped.
+      - run: docker build --target api -t bay-api .
+      - run: docker build --target web -t bay-web .
+      - name: Production image refuses to start without tokens
+        run: |
+          if docker run --rm bay-api; then echo "api started without BAY_TOKENS"; exit 1; fi
+      - name: Image smoke (read-only, non-root, capabilities dropped)
+        run: |
+          TOKEN="ci-$(openssl rand -hex 24)"
+          docker run -d --name api --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+            -e "BAY_TOKENS=ci:admin:$TOKEN" -p 127.0.0.1:3000:3000 bay-api
+          for i in $(seq 1 40); do curl -fs http://127.0.0.1:3000/api/ready >/dev/null && break; sleep 1; done
+          curl -fs http://127.0.0.1:3000/api/ready
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/junctions)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" http://127.0.0.1:3000/api/junctions)" = 200
+          docker stop -t 20 api
+          test "$(docker inspect api --format '{{.State.ExitCode}}')" = 0
+
+  manifests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: YAML syntax
+        run: python3 -c "import yaml,glob;[list(yaml.safe_load_all(open(f))) for f in glob.glob('deploy/k8s/*.yaml')+['compose.yaml','.github/workflows/ci.yml','.github/dependabot.yml']];print('ok')"

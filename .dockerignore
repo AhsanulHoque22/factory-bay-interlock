@@ -1,9 +1,13 @@
+.git
+.github
 **/node_modules
 **/dist
 **/data
-.git
+**/*.db
+**/*.db-*
+.env
+.env.*
+!.env.example
 docs
-scripts
-deploy/k8s
-*.md
 server/tests
+**/*.log
