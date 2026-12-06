@@ -116,6 +116,13 @@ export interface JunctionState {
   /** Epoch ms when ALL_RED was confirmed (null if not in ALL_RED). Used for the 2 s hold. */
   allRedSince: number | null;
   manual: ManualLease | null;
+  /**
+   * Why the current RECOVERY started (CHANGELOG 2026-12-06 engine). Optional so
+   * older persisted rows still parse; absent or null means none or BOOT.
+   */
+  recoveryCause?: 'BOOT' | 'OPERATOR' | null;
+  /** Epoch ms when `actual` last changed (a validated ACK). Lets YELLOW_DONE refuse to truncate a yellow. Optional for old rows. */
+  actualSince?: number;
   vehicles: Record<string, VehicleRecord>;
   updatedAt: number;
 }
@@ -206,4 +213,7 @@ export type ApplyFn = (
 /**
  * CHANGELOG (append below; newest last)
  * - 2026-12-06 initial contract
+ * - 2026-12-06 engine: added optional JunctionState.recoveryCause ('BOOT' | 'OPERATOR' | null). Persist it
+ *   with the state. Used only to choose the CRASH_RECOVERY_COMPLETE audit row.
+ * - 2026-12-06 engine: added optional JunctionState.actualSince (number). Persist it with the state. Guards against an early YELLOW_DONE.
  */
