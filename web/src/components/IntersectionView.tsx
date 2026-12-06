@@ -1,14 +1,16 @@
+import type { RefObject } from 'react';
 import type { ActiveVehicle, Phase, Snapshot } from '../api';
-import { countdown, label } from '../format';
+import { explainReason } from '../explain';
+import { countdown, label, score } from '../format';
 import { useNow } from '../usePolling';
 import { Crossroads } from './Crossroads';
 import { ControllerChip, ModePill } from './ModePill';
 import { Transition } from './Transition';
 
-function Lease({ snap, fetchedAt }: { snap: Snapshot; fetchedAt: number }) {
+function Lease({ snap, skew }: { snap: Snapshot; skew: RefObject<number> }) {
   const now = useNow(250);
   if (!snap.manual) return <p className="muted">No manual lease.</p>;
-  const serverNow = now + (snap.serverTime - fetchedAt);
+  const serverNow = now + skew.current;
   const left = snap.manual.expiresAt - serverNow;
   return (
     <p>
@@ -31,7 +33,7 @@ function Scores({ snap }: { snap: Snapshot }) {
             <div className={`score-fill${lead === p ? ' lead' : ''}`} style={{ width: `${(snap.scores[p].score / max) * 100}%` }} />
           </div>
           <span className="score-num">
-            <strong>{snap.scores[p].score}</strong> pts, max wait {snap.scores[p].maxWaitSec}s
+            <strong>{score(snap.scores[p].score)}</strong> pts, max wait {snap.scores[p].maxWaitSec}s
           </span>
         </div>
       ))}
@@ -69,7 +71,7 @@ function Vehicles({ vehicles }: { vehicles: ActiveVehicle[] }) {
   );
 }
 
-export function IntersectionView({ snap, fetchedAt }: { snap: Snapshot; fetchedAt: number }) {
+export function IntersectionView({ snap, skew }: { snap: Snapshot; skew: RefObject<number> }) {
   return (
     <div className="stack">
       <section className="panel" aria-labelledby="live-h">
@@ -81,6 +83,14 @@ export function IntersectionView({ snap, fetchedAt }: { snap: Snapshot; fetchedA
             <ControllerChip status={snap.controllerStatus} />
           </div>
         </div>
+        {snap.mode === 'DEGRADED' && (
+          <p className="degraded">
+            <strong>Degraded: {snap.modeReason ? label(snap.modeReason) : 'fault'}.</strong> {explainReason(snap.modeReason ?? '')} Fix the controller, then press Return to automatic: it commands all red, waits for a fresh acknowledgement and a 2 s hold, and resumes.
+          </p>
+        )}
+        {snap.mode === 'EMERGENCY' && (
+          <p className="degraded emergency"><strong>Emergency preemption.</strong> The emergency vehicle's approach gets green. Manual control is refused until it clears.</p>
+        )}
         <Crossroads snap={snap} />
       </section>
 
@@ -92,7 +102,7 @@ export function IntersectionView({ snap, fetchedAt }: { snap: Snapshot; fetchedA
         </section>
         <section className="panel" aria-labelledby="lease-h">
           <h2 id="lease-h">Manual lease</h2>
-          <Lease snap={snap} fetchedAt={fetchedAt} />
+          <Lease snap={snap} skew={skew} />
         </section>
       </div>
 

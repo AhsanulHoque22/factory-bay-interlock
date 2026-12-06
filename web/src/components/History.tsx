@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { DIRECTIONS, EVENT_TYPES, type HistoryItem, type HistoryQuery, MODES, getHistory, toApiError } from '../api';
+import { sameJson } from '../equal';
 import { clock, label } from '../format';
+import { countRender } from '../perf';
 import { usePolling } from '../usePolling';
 import { ActionButton } from './ActionButton';
 
@@ -15,8 +17,24 @@ function merge(prev: HistoryItem[], head: HistoryItem[]): HistoryItem[] {
   return [...byId.values()].sort((a, b) => b.id - a.id);
 }
 
+const Row = memo(function Row({ i }: { i: HistoryItem }) {
+  countRender('HistoryRow');
+  const details = JSON.stringify(i.details);
+  return (
+    <tr>
+      <td className="num">{i.id}</td>
+      <td>{clock(i.createdAt)}</td>
+      <td><code>{i.eventType}</code></td>
+      <td>{i.direction ?? 'n/a'}</td>
+      <td>{i.mode}</td>
+      <td>{label(i.desiredState)} / {label(i.actualState)}</td>
+      <td className="details" title={details}>{details === '{}' ? '' : details}</td>
+    </tr>
+  );
+});
+
 function Rows({ junctionId, filters, open }: { junctionId: string; filters: HistoryQuery; open: boolean }) {
-  const head = usePolling((s) => getHistory(junctionId, { ...filters, limit: HEAD }, s), 2000, open, '');
+  const head = usePolling((s) => getHistory(junctionId, { ...filters, limit: HEAD }, s), { intervalMs: 2000, enabled: open, resetKey: '', isEqual: sameJson });
   const [items, setItems] = useState<HistoryItem[]>([]);
   const [cursor, setCursor] = useState<number | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -49,7 +67,7 @@ function Rows({ junctionId, filters, open }: { junctionId: string; filters: Hist
 
   return (
     <>
-      <div className="table-wrap history-scroll">
+      <div className="table-wrap history-scroll" tabIndex={0} role="region" aria-label="Audit history rows">
         <table>
           <caption className="sr-only">Audit history, newest first</caption>
           <thead>
@@ -64,25 +82,12 @@ function Rows({ junctionId, filters, open }: { junctionId: string; filters: Hist
             </tr>
           </thead>
           <tbody>
-            {items.map((i) => {
-              const details = JSON.stringify(i.details);
-              return (
-                <tr key={i.id}>
-                  <td className="num">{i.id}</td>
-                  <td>{clock(i.createdAt)}</td>
-                  <td><code>{i.eventType}</code></td>
-                  <td>{i.direction ?? 'n/a'}</td>
-                  <td>{i.mode}</td>
-                  <td>{label(i.desiredState)} / {label(i.actualState)}</td>
-                  <td className="details" title={details}>{details === '{}' ? '' : details}</td>
-                </tr>
-              );
-            })}
+            {items.map((i) => <Row key={i.id} i={i} />)}
           </tbody>
         </table>
       </div>
       <div className="row">
-        {cursor === null ? <span className="muted">End of history.</span> : <ActionButton onAction={loadOlder}>Load older</ActionButton>}
+        {cursor === null ? <span className="muted">End of history.</span> : <ActionButton mutating={false} onAction={loadOlder}>Load older</ActionButton>}
         {loadError && <span role="alert" className="err-text">Could not load older events: {loadError}</span>}
       </div>
     </>

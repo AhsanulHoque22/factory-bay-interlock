@@ -1,13 +1,12 @@
 import { useCallback, useRef, useState } from 'react';
 import {
-  type AckResult, type ControllerBehavior, DIRECTIONS, type Direction, type Phase, type Snapshot, type VehicleType,
+  type AckResult, type TelemetryEvent, type ControllerBehavior, DIRECTIONS, type Direction, type Phase, type Snapshot, type VehicleType,
   postAck, postCommand, postEvent, putController, toApiError,
 } from '../api';
-import { arrivalEvent, clearedEvent } from '../sim';
+import { arrivalEvent, clearedEvent, duplicateOf, staleOf } from '../sim';
 import { label } from '../format';
 import { ActionButton } from './ActionButton';
 import { type Notice, NoticeBanner } from './Banners';
-import { Transition } from './Transition';
 
 const TYPES: VehicleType[] = ['TRUCK', 'FORKLIFT', 'EMPLOYEE_VEHICLE'];
 const BEHAVIORS: ControllerBehavior[] = ['AUTO_ACK', 'MANUAL_ACK', 'ALWAYS_NACK', 'OFFLINE', 'SLOW_ACK'];
@@ -27,6 +26,7 @@ export function ControlPanel({ snap, onChanged }: Props) {
   const [phase, setPhase] = useState<Phase>('NS');
   const [operator, setOperator] = useState('');
   const [delay, setDelay] = useState('');
+  const [lastEvent, setLastEvent] = useState<TelemetryEvent | null>(null);
 
   const act = useCallback(
     (title: string, fn: () => Promise<string>) => async () => {
@@ -58,8 +58,6 @@ export function ControlPanel({ snap, onChanged }: Props) {
         ))}
       </div>
 
-      {snap.pendingCommand && <Transition pending={snap.pendingCommand} />}
-
       <fieldset>
         <legend>Vehicle events</legend>
         <div className="row">
@@ -79,12 +77,24 @@ export function ControlPanel({ snap, onChanged }: Props) {
         <div className="row">
           <ActionButton variant="primary" onAction={act('Vehicle arrived', async () => {
             const ev = arrivalEvent(junction, vehicleType, direction);
+            setLastEvent(ev);
             return `${ev.vehicle_id}: ${(await postEvent(ev)).status}`;
           })}>Vehicle arrives</ActionButton>
           <ActionButton variant="danger" onAction={act('Emergency arrived', async () => {
             const ev = arrivalEvent(junction, 'EMERGENCY', direction);
+            setLastEvent(ev);
             return `${ev.vehicle_id}: ${(await postEvent(ev)).status}`;
           })}>Emergency vehicle arrives</ActionButton>
+        </div>
+        <div className="row" role="group" aria-label="Idempotency checks on the last arrival">
+          <ActionButton disabled={!lastEvent} title="Send the last arrival again with the same event id" onAction={act('Duplicate event', async () => {
+            if (!lastEvent) return '';
+            return `${lastEvent.vehicle_id}: ${(await postEvent(duplicateOf(lastEvent))).status}`;
+          })}>Resend last event (duplicate)</ActionButton>
+          <ActionButton disabled={!lastEvent} title="Send an older sequence number for the last vehicle" onAction={act('Stale event', async () => {
+            if (!lastEvent) return '';
+            return `${lastEvent.vehicle_id}: ${(await postEvent(staleOf(lastEvent))).status}`;
+          })}>Send stale sequence</ActionButton>
         </div>
         <div className="row">
           <label>
@@ -123,13 +133,14 @@ export function ControlPanel({ snap, onChanged }: Props) {
           })}>Request manual green</ActionButton>
           <ActionButton onAction={act('Return to automatic', async () => {
             const r = await postCommand(junction, { command: 'RETURN_TO_AUTOMATIC' });
-            return `Accepted, mode ${r.mode}`;
+            return r.mode === 'DEGRADED' ? 'Recovery started: all red first, then automatic resumes after a fresh acknowledgement and a 2 s hold.' : `Accepted, mode ${r.mode}`;
           })}>Return to automatic</ActionButton>
         </div>
       </fieldset>
 
       <fieldset>
         <legend>Controller fault injection</legend>
+        <p className="muted">A fault only shows when the next lamp command is sent. To trigger one now, request a manual green for the phase that is not green.</p>
         <label>
           Reply delay in ms (optional, used by AUTO_ACK and SLOW_ACK)
           <input type="number" min={0} step={100} value={delay} onChange={(e) => setDelay(e.target.value)} aria-invalid={delayInvalid} placeholder="default" inputMode="numeric" />
