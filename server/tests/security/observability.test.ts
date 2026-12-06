@@ -26,8 +26,10 @@ describe('request id and log redaction', () => {
     expect(r.headers['x-request-id']).toBe('req-abc.123');
     const g = await t.call('GET', '/api/health', { headers: { 'x-request-id': 'bad id\twith spaces' } });
     expect(g.headers['x-request-id']).toMatch(/^[0-9a-f-]{36}$/);
+    // Quiet GETs are logged at debug (the console polls every second), so check the id on a request that is logged at info.
+    await t.call('GET', '/api/junctions/NOPE', { headers: { 'x-request-id': 'req-abc.123' }, token: TOKENS.viewer });
     const mine = t.sink.records.filter((x) => x.reqId === 'req-abc.123');
-    expect(mine.length).toBeGreaterThanOrEqual(2); // incoming + completed
+    expect(mine.length).toBeGreaterThanOrEqual(1); // one 'request completed' line per logged request
     await t.app.close();
   });
 

@@ -42,6 +42,7 @@ export interface BuiltApp {
 }
 
 const errBody = (code: string, message: string) => ({ error: { code, message } });
+const SLOW_MS = 200;
 const REQ_ID = /^[A-Za-z0-9._-]{1,64}$/;
 const isQueueFull = (e: unknown) => !!e && typeof e === 'object' && ((e as any).name === 'QueueFullError' || (e as any).code === 'QUEUE_FULL');
 
@@ -63,6 +64,8 @@ export async function buildApp(deps: AppDeps): Promise<BuiltApp> {
           },
         }
       : false,
+    // One line per interesting request instead of two per request (see the onResponse hook). Polls are 90% of traffic.
+    disableRequestLogging: true,
     requestIdHeader: false,
     genReqId: (req) => {
       const h = req.headers['x-request-id'];
@@ -90,6 +93,7 @@ export async function buildApp(deps: AppDeps): Promise<BuiltApp> {
     ...(deps.maintenance ? { maintenance: deps.maintenance } : {}),
     ...(deps.yieldInLock ? { yieldInLock: deps.yieldInLock } : {}),
     onError: (msg, err) => app.log.error({ err }, msg),
+    onEvent: (level, msg, data) => app.log[level](data, msg),
     ...(deps.onFatal ? { onFatal: deps.onFatal } : {}),
   });
 
@@ -148,6 +152,10 @@ export async function buildApp(deps: AppDeps): Promise<BuiltApp> {
   });
   app.addHook('onResponse', async (req, reply) => {
     metrics.observe(req.method, req.routeOptions?.url ?? 'unmatched', reply.statusCode, reply.elapsedTime / 1000);
+    // Successful fast GETs (the console polls every second) are debug; writes, errors and slow requests are info or warn.
+    const noisy = req.method === 'GET' && reply.statusCode < 400 && reply.elapsedTime < SLOW_MS;
+    const level = reply.statusCode >= 500 ? 'warn' : noisy ? 'debug' : 'info';
+    req.log[level]({ req, res: reply, responseTime: reply.elapsedTime }, 'request completed');
   });
 
   const exempt = { config: { rateLimit: false } } as const;

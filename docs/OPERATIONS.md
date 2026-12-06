@@ -102,3 +102,10 @@ Each drill starts its own fresh server (a podman container if `localhost/bay-api
 - The soak is 90 s, not hours; RSS is a trend indicator only. The load numbers include podman rootless networking overhead and a shared 8-core dev box, so treat them as relative, not capacity figures.
 - The plant is the built-in simulator: these drills test the control logic and persistence, not real PLC behaviour. SIGKILL of a container is not a node or disk failure.
 - Single instance by design: no HA, and no backup automation (back up the `/data` volume; SQLite WAL files must be copied together or use `sqlite3 .backup`).
+
+## Log and metric conventions
+
+- One `request completed` line per request. Successful fast GETs (the console polls every second) are logged at `debug`; writes, 4xx and slow (over 200 ms) requests at `info`; 5xx at `warn`. Set `LOG_LEVEL=debug` to see polls.
+- Domain events are logged after the commit that made them true: `junction A signal NS_GREEN to NS_YELLOW` (info), `junction A mode AUTOMATIC to EMERGENCY` (info), `junction A entered DEGRADED` (warn, with `reason`, `desired`, `actual`). Telemetry events are not logged (volume); the audit table has every one.
+- `bay_junctions_by_mode{key="DEGRADED"}` is the current number of junctions per mode. Alert when it is above 0 for longer than your recovery window. `bay_degraded_entries` is the cumulative counter.
+- `bay_eventloop_lag_*_seconds` excludes the 20 ms sampler resolution, so an idle server reads about 0.

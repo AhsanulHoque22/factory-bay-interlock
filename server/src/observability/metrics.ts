@@ -18,10 +18,14 @@ const isHistogram = (v: unknown): v is { buckets: Record<string, number>; sumMs:
 
 interface Hist { buckets: number[]; sum: number; count: number }
 
+/** The histogram's values include the sampling timer's own interval, so an idle loop would read this much. Subtract it. */
+const LOOP_RESOLUTION_MS = 20;
+const lagSeconds = (ns: number) => Math.max(0, (ns || 0) / 1e9 - LOOP_RESOLUTION_MS / 1000);
+
 export class Metrics {
   private requests = new Map<string, number>();
   private durations = new Map<string, Hist>();
-  private readonly loop = monitorEventLoopDelay({ resolution: 20 });
+  private readonly loop = monitorEventLoopDelay({ resolution: LOOP_RESOLUTION_MS });
   private readonly startedAt = Date.now();
 
   constructor(private readonly stats?: StatsProvider) { this.loop.enable(); }
@@ -62,9 +66,9 @@ export class Metrics {
     g('process_heap_used_bytes', 'V8 heap used.', mem.heapUsed);
     g('process_cpu_seconds_total', 'User plus system CPU time.', (cpu.user + cpu.system) / 1e6, 'counter');
     g('process_uptime_seconds', 'Process uptime.', (Date.now() - this.startedAt) / 1000);
-    g('bay_eventloop_lag_mean_seconds', 'Event loop delay, mean.', (this.loop.mean || 0) / 1e9);
-    g('bay_eventloop_lag_p99_seconds', 'Event loop delay, 99th percentile.', (this.loop.percentile(99) || 0) / 1e9);
-    g('bay_eventloop_lag_max_seconds', 'Event loop delay, max.', (this.loop.max || 0) / 1e9);
+    g('bay_eventloop_lag_mean_seconds', 'Event loop delay, mean.', lagSeconds(this.loop.mean));
+    g('bay_eventloop_lag_p99_seconds', 'Event loop delay, 99th percentile.', lagSeconds(this.loop.percentile(99)));
+    g('bay_eventloop_lag_max_seconds', 'Event loop delay, max.', lagSeconds(this.loop.max));
     this.renderStats(o);
     return o.join('\n') + '\n';
   }

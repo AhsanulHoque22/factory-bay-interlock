@@ -13,7 +13,7 @@ import {
   type Outcome,
   type TelemetryEvent,
 } from '../domain';
-import { copyVehicles, newVehicleMap } from '../domain/types';
+import { copyVehicles, newVehicleMap, type Mode } from '../domain/types';
 import { isYellow } from '../domain/signals';
 import type { Clock } from '../infrastructure/clock';
 import type { SimulatedController } from '../infrastructure/controller';
@@ -134,6 +134,8 @@ export interface CoordinatorDeps {
   /** Test seam: awaited inside the junction lock between reading the state and staging the write, to prove the mutex serialises. */
   yieldInLock?: (junctionId: string) => Promise<void>;
   onError?: (msg: string, err: unknown) => void;
+  /** Domain events worth an operator's attention (signal and mode changes), emitted only AFTER the commit that made them true. */
+  onEvent?: (level: 'info' | 'warn', msg: string, data: Record<string, unknown>) => void;
   /** Called once if a second writer is detected (optimistic version conflict). The process should exit; writes are already refused. */
   onFatal?: (err: Error) => void;
 }
@@ -203,6 +205,11 @@ export class Coordinator {
     if (!st) throw notFound(id);
     return this.view(st);
   }
+  private modeCounts(): Record<Mode, number> {
+    const c: Record<Mode, number> = { AUTOMATIC: 0, MANUAL: 0, EMERGENCY: 0, DEGRADED: 0 };
+    for (const st of this.states.values()) c[st.mode]++;
+    return c;
+  }
   health() {
     return {
       status: 'ok' as const,
@@ -219,6 +226,8 @@ export class Coordinator {
       audit: this.deps.store.auditStats(),
       queues: Object.fromEntries(this.depth),
       junctions: this.states.size,
+      // Current mode per junction (all four keys always present) so "stuck in DEGRADED right now" is alertable.
+      junctionsByMode: this.modeCounts(),
       fenced: this.fenced !== null,
     };
   }
@@ -503,9 +512,21 @@ export class Coordinator {
     this.lastCommitted.set(id, next);
     if (post.desired !== before.desired) stats.transition();
     if (post.mode === 'DEGRADED' && before.mode !== 'DEGRADED') stats.degraded();
+    this.announce(id, before, post);
     if (this.closed || !step.result) return;
     const sends = this.arm(id, step.result.effects, post.mode !== 'DEGRADED');
     for (const e of sends) this.sendOne(id, e, post);
+  }
+
+  /** One log line per signal or mode change. Telemetry is deliberately not logged (volume); the audit table has everything. */
+  private announce(id: string, before: JunctionState, post: JunctionState): void {
+    const emit = this.deps.onEvent;
+    if (!emit) return;
+    if (post.mode !== before.mode) {
+      if (post.mode === 'DEGRADED') emit('warn', `junction ${id} entered DEGRADED`, { junctionId: id, from: before.mode, to: post.mode, reason: post.degradedReason, desired: post.desired, actual: post.actual });
+      else emit('info', `junction ${id} mode ${before.mode} to ${post.mode}`, { junctionId: id, from: before.mode, to: post.mode });
+    }
+    if (post.desired !== before.desired) emit('info', `junction ${id} signal ${before.desired} to ${post.desired}`, { junctionId: id, from: before.desired, to: post.desired, mode: post.mode });
   }
 
   /** The batch holding this junction's staged write failed to COMMIT: memory is ahead of disk, so reload the committed state. */
