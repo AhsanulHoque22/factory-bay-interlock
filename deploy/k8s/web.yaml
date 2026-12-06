@@ -1,6 +1,15 @@
 # Stateless static console (nginx serving web/dist, proxying /api to Service "api").
 # Stateless, so replicas may scale and rolling updates are fine. Put an Ingress or
-# LoadBalancer in front of Service "bay-web" (not included: cluster specific).
+# LoadBalancer in front of Service "bay-web" (not included: cluster specific). Terminate TLS there and add HSTS.
+#
+# DEMO ONLY: this tier injects DEMO_BAY_TOKEN into every proxied /api call, so whoever reaches it holds that token's role.
+# A real deployment replaces this with OIDC at the ingress and per-user roles (docs/SECURITY.md).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: bay-web
+automountServiceAccountToken: false
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -14,12 +23,22 @@ spec:
     metadata:
       labels: { app: bay-web }
     spec:
+      serviceAccountName: bay-web
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: web
-          image: bay-web:latest   # replace with your registry path and an immutable tag
+          image: bay-web:latest   # replace with your registry path and an immutable tag or digest
           imagePullPolicy: IfNotPresent
           ports:
-            - { name: http, containerPort: 80 }
+            - { name: http, containerPort: 8080 }
+          env:
+            - name: DEMO_BAY_TOKEN
+              valueFrom: { secretKeyRef: { name: bay-secrets, key: DEMO_BAY_TOKEN } }
           readinessProbe:
             httpGet: { path: /, port: http }
             periodSeconds: 5
@@ -27,8 +46,17 @@ spec:
             httpGet: { path: /, port: http }
             periodSeconds: 10
           resources:
-            requests: { cpu: 20m, memory: 16Mi }
-            limits: { cpu: 200m, memory: 64Mi }
+            requests: { cpu: 20m, memory: 16Mi, ephemeral-storage: 16Mi }
+            limits: { cpu: 200m, memory: 64Mi, ephemeral-storage: 64Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 16Mi }
 ---
 apiVersion: v1
 kind: Service
@@ -38,3 +66,12 @@ spec:
   selector: { app: bay-web }
   ports:
     - { name: http, port: 80, targetPort: http }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: bay-web
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app: bay-web }

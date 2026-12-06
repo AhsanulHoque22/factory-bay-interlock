@@ -2,6 +2,7 @@
 // Server modes: MODE=podman (default if the image exists) runs localhost/bay-api;
 // MODE=tsx runs `node --import tsx src/main.ts` from ./server on a temp DB (kill -9 as the crash).
 import { execFileSync, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:net';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,6 +11,15 @@ import { fileURLToPath } from 'node:url';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 export const IMAGE = process.env.IMAGE ?? 'localhost/bay-api';
+/** Admin token the drills send as `Authorization: Bearer`. Set BAY_TOKEN to reuse one; otherwise a random one is generated and given to the server the drill starts. */
+export const TOKEN = process.env.BAY_TOKEN || `drill-${randomBytes(18).toString('hex')}`;
+// Drills hammer the API far above the production rate limits and need the plant simulator.
+const serverEnv = {
+  BAY_TOKENS: `drill:admin:${TOKEN}`,
+  ENABLE_SIMULATOR_ENDPOINTS: 'true',
+  RATE_LIMIT_ENABLED: process.env.RATE_LIMIT_ENABLED ?? 'false',
+  LOG_LEVEL: 'warn',
+};
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sh = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
@@ -33,11 +43,11 @@ export async function newServer() {
     mode, base: `http://127.0.0.1:${port}`, name: id,
     async start() {
       if (mode === 'podman') {
-        sh('podman', ['run', '-d', '--name', id, '-v', `${id}:/data`, '-p', `127.0.0.1:${port}:3000`, IMAGE]);
+        sh('podman', ['run', '-d', '--name', id, ...Object.entries(serverEnv).flatMap(([k, v]) => ['-e', `${k}=${v}`]), '-v', `${id}:/data`, '-p', `127.0.0.1:${port}:3000`, IMAGE]);
       } else {
         child = spawn('node', ['--import', 'tsx', 'src/main.ts'], {
           cwd: join(ROOT, 'server'), stdio: 'ignore',
-          env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', DB_PATH: join(dir, 'bay.db') },
+          env: { ...process.env, ...serverEnv, PORT: String(port), HOST: '127.0.0.1', DB_PATH: join(dir, 'bay.db') },
         });
       }
       for (let i = 0; i < 300; i++) {
@@ -66,7 +76,7 @@ export function api(base) {
   const call = async (method, path, body) => {
     const t0 = performance.now();
     try {
-      const r = await fetch(base + path, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+      const r = await fetch(base + path, { method, headers: { authorization: `Bearer ${TOKEN}`, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
       const text = await r.text();
       let json; try { json = JSON.parse(text); } catch { json = text; }
       return { status: r.status, json, ms: performance.now() - t0 };

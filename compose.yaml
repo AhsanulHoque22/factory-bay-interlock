@@ -1,22 +1,47 @@
+# Demo stack. Needs a token:  cp .env.example .env && echo "DEMO_BAY_TOKEN=$(openssl rand -hex 24)" >> .env  (fill the empty line)
+# Both services run read-only, as non-root, with every capability dropped.
 services:
   api:
     build: { context: ., target: api }
     image: bay-api
     restart: unless-stopped
-    ports: ["3000:3000"]
+    # loopback only: reachable for curl and the chaos drills, not from the network
+    ports: ["127.0.0.1:3000:3000"]
     volumes: ["bay-data:/data"]
+    environment:
+      # one admin token, shared with the web proxy (demo only; see docs/SECURITY.md)
+      BAY_TOKENS: "console:admin:${DEMO_BAY_TOKEN:?set DEMO_BAY_TOKEN in .env (openssl rand -hex 24)}"
+      # the demo console drives the plant simulator, so it must exist here. Production default is false.
+      ENABLE_SIMULATOR_ENDPOINTS: "true"
+      TRUST_PROXY: "1"          # one hop: the web container
+      LOG_LEVEL: info
+    read_only: true
+    tmpfs: ["/tmp"]             # tsx writes its IPC socket here
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 200
+    mem_limit: 384m
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
       interval: 10s
       timeout: 3s
       retries: 3
       start_period: 10s
-    stop_grace_period: 15s
+    stop_grace_period: 20s
   web:
     build: { context: ., target: web }
     image: bay-web
     restart: unless-stopped
-    ports: ["8080:80"]
-    depends_on: [api]
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      DEMO_BAY_TOKEN: "${DEMO_BAY_TOKEN:?set DEMO_BAY_TOKEN in .env (openssl rand -hex 24)}"
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 100
+    mem_limit: 64m
+    depends_on:
+      api: { condition: service_healthy }
 volumes:
   bay-data:

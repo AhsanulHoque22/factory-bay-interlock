@@ -1,3 +1,14 @@
+# Create the secret out of band (never commit it):
+#   kubectl create secret generic bay-secrets \
+#     --from-literal=BAY_TOKENS="console:viewer:$(openssl rand -hex 24),line-gateway:operator:$(openssl rand -hex 24)" \
+#     --from-literal=DEMO_BAY_TOKEN="<the console token, only if you run the demo web tier>"
+# In production prefer an external secret manager (External Secrets, Vault, CSI driver) producing the same Secret.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: bay-api
+automountServiceAccountToken: false   # the app never talks to the Kubernetes API
+---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -27,8 +38,11 @@ spec:
     metadata:
       labels: { app: bay-api }
     spec:
-      # SIGTERM triggers app.close(); give in-flight requests time, then SIGKILL.
-      terminationGracePeriodSeconds: 20
+      serviceAccountName: bay-api
+      automountServiceAccountToken: false
+      # SIGTERM: /api/ready goes 503 for SHUTDOWN_DRAIN_MS, then in-flight requests drain, then exit 0.
+      # Grace must exceed SHUTDOWN_DRAIN_MS + SHUTDOWN_TIMEOUT_MS.
+      terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -37,28 +51,39 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: api
-          image: bay-api:latest   # replace with your registry path and an immutable tag
+          image: bay-api:latest   # replace with your registry path and an immutable tag or digest
           imagePullPolicy: IfNotPresent
           ports:
             - { name: http, containerPort: 3000 }
           env:
+            - { name: NODE_ENV, value: production }   # refuses to start without BAY_TOKENS
             - { name: HOST, value: "0.0.0.0" }
             - { name: PORT, value: "3000" }
             - { name: DB_PATH, value: /data/bay.db }
-          readinessProbe:
+            - { name: TRUST_PROXY, value: "1" }        # one hop: the web tier. Direct access is blocked by the NetworkPolicy.
+            - { name: SHUTDOWN_DRAIN_MS, value: "3000" }
+            - { name: SHUTDOWN_TIMEOUT_MS, value: "15000" }
+            # Real deployments keep the simulator off (default in production). The demo web tier needs it:
+            - { name: ENABLE_SIMULATOR_ENDPOINTS, value: "true" }
+            - name: BAY_TOKENS
+              valueFrom: { secretKeyRef: { name: bay-secrets, key: BAY_TOKENS } }
+          startupProbe:
             httpGet: { path: /api/health, port: http }
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: { path: /api/ready, port: http }
             periodSeconds: 5
             timeoutSeconds: 2
             failureThreshold: 2
           livenessProbe:
             httpGet: { path: /api/health, port: http }
-            initialDelaySeconds: 10
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 3
           resources:
-            requests: { cpu: 100m, memory: 128Mi }
-            limits: { cpu: "1", memory: 384Mi }
+            requests: { cpu: 100m, memory: 128Mi, ephemeral-storage: 64Mi }
+            limits: { cpu: "1", memory: 384Mi, ephemeral-storage: 256Mi }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -70,7 +95,7 @@ spec:
         - name: data
           persistentVolumeClaim: { claimName: bay-data }
         - name: tmp
-          emptyDir: {}
+          emptyDir: { sizeLimit: 64Mi }
 ---
 apiVersion: v1
 kind: Service
@@ -80,3 +105,14 @@ spec:
   selector: { app: bay-api }
   ports:
     - { name: http, port: 3000, targetPort: http }
+---
+# One replica by design, so a PDB cannot "keep one available": minAvailable 1 would make node drains hang forever.
+# maxUnavailable 1 documents that voluntary disruption is accepted (Recreate + fast boot + ALL_RED recovery).
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: bay-api
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app: bay-api }

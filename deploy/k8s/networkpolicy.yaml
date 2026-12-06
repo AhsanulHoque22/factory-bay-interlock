@@ -1,0 +1,58 @@
+# Requires a CNI that enforces NetworkPolicy (Calico, Cilium, ...). Default deny, then explicit allows.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# API: only the web tier may call it. No egress at all (the app needs no outbound connection; SQLite is local).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: bay-api
+spec:
+  podSelector:
+    matchLabels: { app: bay-api }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app: bay-web }
+      ports:
+        - { port: 3000, protocol: TCP }
+    # Prometheus scrape (needs a viewer token). Adjust the namespace label to where Prometheus runs, or delete.
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: monitoring }
+      ports:
+        - { port: 3000, protocol: TCP }
+---
+# Web: ingress from the ingress controller namespace; egress only to the API and cluster DNS.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: bay-web
+spec:
+  podSelector:
+    matchLabels: { app: bay-web }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: ingress-nginx }   # adjust to your ingress controller namespace
+      ports:
+        - { port: 8080, protocol: TCP }
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: { app: bay-api }
+      ports:
+        - { port: 3000, protocol: TCP }
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }

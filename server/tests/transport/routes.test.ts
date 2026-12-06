@@ -150,6 +150,6 @@ describe('history and health', () => {
     const t = await makeApp();
     await t.call('POST', '/api/junctions', { id: 'A', name: 'A' });
     t.clock.now += 12_000;
-    expect((await t.call('GET', '/api/health')).body).toEqual({ status: 'ok', junctions: 1, uptimeSec: 12 });
+    expect((await t.call('GET', '/api/health')).body).toEqual({ status: 'ok', junctions: 1, uptimeSec: 12, auth: 'disabled' });
   });
 });

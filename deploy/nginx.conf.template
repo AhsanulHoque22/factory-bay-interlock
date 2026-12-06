@@ -1,0 +1,57 @@
+# Rendered by envsubst at container start. Only ${DEMO_BAY_TOKEN} is substituted; other $vars are nginx's own.
+#
+# DEMO-ONLY CONVENIENCE: this proxy attaches a fixed bearer token to every /api request so the static SPA
+# never holds a secret. Consequence: anyone who can reach this proxy has that token's role. Compose binds
+# it to 127.0.0.1 for that reason. A real deployment puts OIDC/SSO at an ingress (oauth2-proxy or the
+# ingress controller's auth), maps the user's identity to a per-user role, and forwards that identity
+# (never a shared static token) to the API. See docs/SECURITY.md.
+
+limit_req_zone $binary_remote_addr zone=api_per_ip:10m rate=30r/s;
+
+server {
+  listen 8080;
+  root /usr/share/nginx/html;
+
+  # Request size and slow-client limits for the whole tier
+  client_max_body_size 64k;
+  client_header_timeout 10s;
+  client_body_timeout 10s;
+  send_timeout 15s;
+  keepalive_timeout 15s;
+
+  # Security headers (declared once at server level: add_header in a location would drop these).
+  add_header X-Content-Type-Options "nosniff" always;
+  add_header X-Frame-Options "DENY" always;
+  add_header Referrer-Policy "no-referrer" always;
+  add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()" always;
+  add_header Cross-Origin-Opener-Policy "same-origin" always;
+  add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" always;
+  # Terminate TLS in front of this tier (ingress / load balancer) and let it send HSTS; sending it over plain http is ignored by browsers.
+
+  location /api/ {
+    limit_req zone=api_per_ip burst=60 nodelay;
+    limit_req_status 429;
+    limit_except GET POST PUT { deny all; }
+    proxy_pass http://api:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;   # overwrite, never append a client-supplied chain
+    proxy_set_header X-Request-Id $request_id;
+    proxy_set_header Authorization "Bearer ${DEMO_BAY_TOKEN}";
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 30s;
+    proxy_send_timeout 30s;
+  }
+  location / {
+    try_files $uri /index.html;
+  }
+  location = /index.html {
+    add_header Cache-Control "no-cache" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()" always;
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" always;
+  }
+}
