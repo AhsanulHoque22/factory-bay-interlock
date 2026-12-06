@@ -34,11 +34,15 @@ npm test           # server tests (Vitest)
 
 The Vite dev server proxies `/api` to the API, so open `http://localhost:5173`. With no junctions yet, create one in the console (or `POST /api/junctions`); the first one without an id is named `A`.
 
+Outside production the API runs **open** (no tokens) and logs a loud warning, so `npm run dev` just works. In production it refuses to start without tokens. Main settings (the full table with every variable is in [docs/OPERATIONS.md](docs/OPERATIONS.md)):
+
 | Env var | Default | Meaning |
 |---|---|---|
-| `PORT` | `3000` | API port |
-| `HOST` | `127.0.0.1` | Bind address (`0.0.0.0` inside the image) |
-| `DB_PATH` | `./data/bay.db` (relative to `server/`) | SQLite file; `/data/bay.db` in the image |
+| `PORT` / `HOST` | `3000` / `127.0.0.1` | Bind address (`0.0.0.0` inside the image) |
+| `DB_PATH` | `./data/bay.db` | SQLite file; `/data/bay.db` in the image |
+| `BAY_TOKENS` | none | `name:role:token,...` with roles `viewer`, `operator`, `simulator`, `admin`; required when `NODE_ENV=production` |
+| `ENABLE_SIMULATOR_ENDPOINTS` | on in dev, off in production | Controller ACK and fault-injection routes |
+| `DURABILITY` | `full` | `full` or `normal` (see [docs/PERSISTENCE_AND_CONCURRENCY.md](docs/PERSISTENCE_AND_CONCURRENCY.md)) |
 
 **Containers** (details and caveats in [docs/OPERATIONS.md](docs/OPERATIONS.md)):
 
@@ -82,18 +86,15 @@ Other scripts: `npm run typecheck`, `npm run build` (web bundle).
 
 ### Concurrency, told honestly
 
-Every state-changing input for a junction runs inside `KeyedMutex.runExclusive(junctionId, ...)`, a per-key FIFO promise chain. Different junctions run in parallel; one junction is strictly serial.
+Each junction is an in-memory aggregate (the authority) behind a per-key FIFO mutex (`KeyedMutex`). A request loads nothing from disk: it applies the input to the in-memory state, stages the writes (state, audit rows, processed event id) as a savepoint inside one open SQLite transaction, and only after that transaction **commits** does it answer the client, arm timers and send to the controller. Commits are grouped (one per event-loop turn, or at 256 writes), which is what removed the per-request fsync from the hot path. Different junctions run in parallel; one junction is strictly serial.
 
-The honest part: `apply()` and better-sqlite3 are both **synchronous**. On one Node thread, a block of purely synchronous code cannot be interleaved by another request. So in production today the mutex protects the sequence *load, apply, commit, arm, send* only because that sequence contains an `await` boundary (the coordinator's `run` is an async function, and replies, timers and delayed ACKs re-enter through the same lock). It is cheap insurance and it is what keeps the design correct if anything async (a real network call to a PLC, a Postgres driver) is ever added between load and commit. I do not claim it is fixing a race that the current synchronous code has.
+Traffic classes: ordinary telemetry is rejected with `503 JUNCTION_BUSY` once a junction's queue reaches 80 percent of its limit, but timers, controller ACKs, operator commands (including `RETURN_TO_AUTOMATIC`) and EMERGENCY telemetry are never rejected. This came out of an independent review that reproduced a flood causing an `ACK_TIMEOUT` to be dropped, leaving a junction with a pending command and no timer. A failed commit rolls memory back to disk and re-derives the junction's timers from its persisted state.
 
-What the tests show:
+The honest part: `apply()` and better-sqlite3 are synchronous, so on one Node thread the mutex only matters when something awaits inside the critical section. The tests make that explicit: a `yieldInLock` seam awaits inside the section, and a seeded serializability suite (3 junctions, random interleavings) fails if the mutex is removed. Production code has no await in the critical section, and a test pins that.
 
-- `server/tests/application/lock.test.ts` uses a test seam, `yieldInLock`, that awaits twice inside the critical section. With the seam, 20 concurrent telemetry requests for one junction must still produce exactly 20 queued vehicles and never more than one request inside the section; two junctions must overlap (so locks are per key, not global). Without the mutex that test would lose updates, so the mutex is load-bearing *under that seam*.
-- `keyedMutex.test.ts` covers FIFO order, error isolation and map cleanup.
+Persistence safety: versioned migrations (`PRAGMA user_version`), a startup integrity check, an exclusive lock file so a second server on the same DB is refused, and an optimistic row version as a second fence. SQLite is still a single-writer file, so there is one replica. Details and failure handling: [docs/PERSISTENCE_AND_CONCURRENCY.md](docs/PERSISTENCE_AND_CONCURRENCY.md).
 
-What they do not show: they do not prove the production code path has a race without the mutex, they do not exercise multiple processes, and SQLite is single-writer, so running two API processes against one file is unsupported (see limits).
-
-Reads (`GET`) are synchronous and take no lock; they see the last committed state.
+`GET` reads the in-memory state without the lock. A snapshot carries `committed: false` for the few milliseconds before the group commit lands.
 
 ---
 
@@ -229,23 +230,24 @@ A transaction either commits the state and its audit rows together or neither, s
 
 ### Known limits and trade-offs
 
-- **Throughput is limited by synchronous SQLite.** `synchronous=FULL` fsyncs per commit, and the engine path is synchronous. Expect on the order of 100 to 150 requests per second per process on a dev box, with tail latency (see the load drill below, p99 above 1 s with a few multi-second outliers). Fine for a factory junction, not a capacity figure.
+- **Throughput.** About 730 requests per second through the container on a dev box (p99 481 ms for telemetry at concurrency 50; before the persistence rewrite it was about 170 req/s with p99 over 1 s). The cap is now CPU in the engine's per-event passes, not fsync. This is a simulator-scale figure, not a capacity plan.
 - **One writer.** SQLite is a single-writer file, so the Kubernetes Deployment is one replica with `strategy: Recreate`. No HA.
+- **Durability.** `DURABILITY=full` by default. Power-loss behaviour is argued from SQLite WAL semantics, not tested; `kill -9` is tested.
 - **The controller is a simulator.** The drills test control logic and persistence, not real PLC behaviour.
 - **Soak was 90 s**, not hours. RSS is a trend indicator only.
-- **Retention windows.** CLEARED vehicle records (tombstones) older than 1 h and `processed_events` older than 24 h are pruned. A replay older than that window is treated as a new event, which could re-queue a vehicle.
-- **Stale `actualState` right after a crash.** The stored `actual` is whatever was last confirmed before the crash until the recovery ACK arrives (about 200 ms with the simulator). Clients should read `mode` and `modeReason` (DEGRADED/RECOVERY) before trusting `actualState`.
-- **Expired emergencies** fall back to TRUCK weight rather than disappearing.
-- **No authentication.** Anyone who can reach the port can send commands. Bind to localhost or put it behind a proxy.
-- **Web console polls** (1 s for the active junction, 3 s for the list). No SSE.
-- **Fault-state emergencies**: while latched DEGRADED, nothing is scheduled, including emergencies.
-- Kubernetes manifests were only syntax-checked, and `docker compose` was not run (see below).
+- **Retention windows.** CLEARED vehicle records older than 1 h and processed event ids older than 24 h are pruned (configurable). A replay older than that is treated as a new event. The audit log is never pruned; it has a size alarm and an NDJSON export.
+- **Stale `actualState` right after a crash** until the recovery ACK arrives. Read `mode` and `modeReason` first.
+- **Expired emergencies** fall back to TRUCK weight (after `MAX_EMERGENCY_MS`).
+- **Security** is bearer tokens with roles, rate limits and security headers. Tokens are static and shared (no expiry or revocation short of a restart), there is no TLS here, and the demo web tier hands its token's role to every visitor. See [docs/SECURITY.md](docs/SECURITY.md) for the OWASP table, the review findings and the accepted risks.
+- **Web console polls** (1 s visible, 5 s hidden tab, with backoff). No SSE.
+- **While latched DEGRADED**, nothing is scheduled, including emergencies.
+- Kubernetes manifests were only syntax-checked, `docker compose` was not run, and the GitHub Actions workflow has not run on GitHub.
 
 ---
 
 ## 6. AI / tool usage
 
-This project was built with Claude Code (Anthropic). I used it for most of the typing and for review passes. The review passes were separate subagents with narrow briefs: a domain-engine reviewer, an infrastructure reviewer, a UI reviewer, a wiring reviewer, an SRE reviewer, an architecture reviewer, a code reviewer, a QA pass that ran mutation testing, and a DevOps pass that wrote and ran the drills.
+This project was built with Claude Code (Anthropic). I used it for most of the typing and for review passes. The review passes were separate subagents with narrow briefs: a domain-engine reviewer, an infrastructure reviewer, a UI reviewer, a wiring reviewer, an SRE reviewer, an architecture reviewer, a code reviewer, a QA pass that ran mutation testing, and a DevOps pass that wrote and ran the drills, then a second round (performance and persistence, security and operations, frontend) with independent SRE and application-security regression reviews of it. Those reviews found real bugs in the first hardening pass (dropped timers under load, a lease-takeover through a spoofable `operator_id`), which were fixed with tests.
 
 My part: I set the architecture and the decisions listed in section 4 (including the places where I overrode the supplied architecture document), picked the scope, and ran the tests, drills and the walkthrough below myself before writing any claim in this file. Reviewer findings were inputs; I accepted, changed or rejected each one. I did not take generated test results on trust: the numbers in this README come from runs of the commands shown.
 
@@ -257,7 +259,7 @@ Tools: Claude Code, Node/npm, Vitest, Podman.
 
 ### `npm test`
 
-Verified run on Node 24.20.0: **18 test files, 189 tests, all passing**, about 11 s.
+Verified run on Node 24.20.0: **33 test files, 346 tests, all passing** (run twice in a row), about 10 s. The web package has 8 unit tests (`npm test -w web`).
 
 | Area | What it covers |
 |---|---|
@@ -266,21 +268,23 @@ Verified run on Node 24.20.0: **18 test files, 189 tests, all passing**, about 1
 | `tests/infrastructure` | Store, audit triggers, simulated controller, fake clock. |
 | `tests/transport` | Route tests and a **black-box acceptance suite** that drives the HTTP API as a client of the assignment would. |
 | `tests/qa` | Tests added after mutation testing (below). |
+| `tests/security` | Role matrix over every endpoint, rate limits, body limits, headers, log redaction, metrics, readiness, shutdown, production-without-tokens, operator-identity spoofing. |
+| `tests/application` (resilience, serializability, crash) | Commit failures, queue priority classes, timer re-derivation, a child-process `kill -9` test, migrations from the previous schema. |
 
 **Mutation testing** (hand-run by the QA pass): 33 mutations of the safety logic, 4 survived, and `tests/qa/survivors.test.ts` was added to kill them. That harness is not part of the repo, so treat the 33 and 4 as a report of that pass, not something `npm test` reproduces.
 
 ### Chaos drills
 
-`scripts/chaos/*.mjs` (plain Node). Each drill starts its own server (a podman container if the `localhost/bay-api` image exists, otherwise `tsx` on a temp DB), then cleans up. The crash, fault and load results below are from runs under **podman**. The soak ran with `MODE=tsx` (a plain Node process): my first podman soak was killed when another process on the same machine removed `bay-drill-*` containers mid-run, so I re-ran it that way. All on a shared dev box.
+`scripts/chaos/*.mjs` (plain Node). Each drill starts its own server (a podman container if the `localhost/bay-api` image exists, otherwise `tsx` on a temp DB), then cleans up. All four results below are from one `scripts/run-all.sh` run under **podman** (rootless) on a shared dev box, run after the hardening merge and before the final SRE fixes. The final fixes were verified by the test suite (346 tests); I did not re-run the container drills after them.
 
 | Drill | Result | What it checked |
 |---|---|---|
 | `crash-drill` | 10/10 checks, 10 s | SIGKILL during `EW_YELLOW`, restart on the same volume: desired is ALL_RED at the first response, DEGRADED/RECOVERY then AUTOMATIC, never two greens, `CRASH_RECOVERY_STARTED` and `CRASH_RECOVERY_COMPLETE` audited. |
 | `fault-drill` | 11/11 checks, 29 s | ALWAYS_NACK, OFFLINE and SLOW_ACK each force DEGRADED with desired ALL_RED; AUTO_ACK plus `RETURN_TO_AUTOMATIC` restores AUTOMATIC; no unsafe snapshot in 603 polls. |
-| `load-drill` | 8/8 checks, 16 s | 2001 sends, 1601 distinct events, 400 duplicates, out-of-order and emergency traffic: zero 5xx, one first-time outcome per event id, audit rows equal the ENQUEUED and DEQUEUED counts, queues never negative. 166 req/s in this run; POST latency p50 266 ms, p95 406 ms, p99 1044 ms, max 5261 ms. |
-| `soak-drill` | 8/8 checks, 93 s (run with `MODE=tsx`) | 90 s on two junctions, 979 events, 1700 polls. Junction A is skewed so a lone EW vehicle has to wait for the starvation cap: worst red wait 67.5 s against a 70 s bound. No unsafe snapshot, RSS grew 31.1 MiB (limit 100). |
+| `load-drill` | 8/8 checks, 6 s | 2001 sends, 1601 distinct events, 400 duplicates, out-of-order and emergency traffic: zero 5xx, one first-time outcome per event id, audit rows equal the ENQUEUED and DEQUEUED counts, queues never negative. 733 req/s in this run; POST latency p50 52 ms, p95 96 ms, p99 481 ms, max 798 ms. |
+| `soak-drill` | 8/8 checks, 93 s | 90 s on two junctions, 990 events, 1719 polls. Junction A is skewed so a lone EW vehicle has to wait for the starvation cap: worst red wait 67.4 s against a 70 s bound. No unsafe snapshot, RSS grew 21 MiB (limit 100). |
 
-The load figures include rootless podman networking overhead and a concurrency-50 client on a shared machine, so read them as relative. The 166 req/s here is above the 100 to 150 I quote as the typical range; I did not re-run it enough times to give a tighter number.
+The load figures include rootless podman networking overhead and a concurrency-50 client on a shared machine, so read them as relative.
 
 Safety in the drills is **sampled over HTTP**. A glitch shorter than the polling interval could be missed. The audit log and the unit tests are the stronger evidence.
 
