@@ -298,7 +298,9 @@ Safety in the drills is **sampled over HTTP**. A glitch shorter than the polling
 
 ## API quick reference
 
-Full request and response shapes, error codes and audit event names are in [docs/API_CONTRACT.md](docs/API_CONTRACT.md). Errors are `{ "error": { "code", "message" } }`.
+Full request and response shapes, error codes and audit event names are in [docs/API_CONTRACT.md](docs/API_CONTRACT.md).
+
+**API collection:** [docs/api/bay-interlock.postman_collection.json](docs/api/bay-interlock.postman_collection.json) plus the [environment](docs/api/bay-interlock.postman_environment.json) (import both into Postman, Bruno or Insomnia). 40 requests covering every endpoint, the error cases, controller fault injection, and a concurrency-burst folder whose last request asserts no two greens and no negative queue. Every request was run against a fresh server and returned the documented status. Set `token` only when auth is on. Regenerate with `python3 docs/api/build_collection.py`. Errors are `{ "error": { "code", "message" } }`.
 
 | Method and path | Purpose |
 |---|---|

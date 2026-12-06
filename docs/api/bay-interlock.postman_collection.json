@@ -1,0 +1,1539 @@
+{
+  "info": {
+    "name": "Factory Floor Traffic & Bay Interlock API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Every endpoint with example bodies and expected status codes. Import into Postman, Bruno or Insomnia. Set the environment (baseUrl, junctionId, token). With auth disabled (dev mode) leave token empty."
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "item": [
+    {
+      "name": "0. Operations",
+      "item": [
+        {
+          "name": "Health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/health",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "health"
+              ]
+            },
+            "description": "Liveness. Never needs a token."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Ready",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/ready",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ready"
+              ]
+            },
+            "description": "Readiness. 503 while shutting down or when the DB is unreachable."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Metrics (Prometheus text)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/metrics",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "metrics"
+              ]
+            },
+            "description": "Needs a token when auth is on."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "1. Junctions",
+      "item": [
+        {
+          "name": "Create junction",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/junctions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "junctions"
+              ]
+            },
+            "description": "Starts ALL_RED, AUTOMATIC. 409 JUNCTION_EXISTS if the id is taken (fine on re-runs). Role: admin.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"id\": \"{{junctionId}}\",\n  \"name\": \"Junction A\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('created or already exists', () => pm.expect([201,409]).to.include(pm.response.code));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create junction B (no id: server assigns next letter)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/junctions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "junctions"
+              ]
+            },
+            "description": "Role: admin.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Junction B\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Create junction: invalid id (expect 400)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/junctions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "junctions"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"id\": \"bad id!\",\n  \"name\": \"x\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 400\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List junctions",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/junctions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "junctions"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get junction",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/junctions/{{junctionId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "junctions",
+                "{{junctionId}}"
+              ]
+            },
+            "description": [
+              "pm.test(\"status is 200\", () => pm.response.to.have.status(200));"
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "\"Desired vs actual signals, queues, mode, scores, committed flag.\"",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Get unknown junction (expect 404)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/junctions/NOPE",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "junctions",
+                "NOPE"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 404\", () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "2. Telemetry",
+      "item": [
+        {
+          "name": "Vehicle arrives (EAST truck)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/telemetry/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "telemetry",
+                "events"
+              ]
+            },
+            "description": "Role: operator. Returns ENQUEUED.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"{{$guid}}\",\n  \"event_type\": \"VEHICLE_ARRIVED\",\n  \"vehicle_id\": \"T1\",\n  \"vehicle_type\": \"TRUCK\",\n  \"sequence_no\": 1,\n  \"timestamp\": \"2026-12-07T09:00:00Z\",\n  \"junction_id\": \"{{junctionId}}\",\n  \"direction\": \"EAST\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"ENQUEUED\", () => pm.expect(pm.response.json().status).to.eql(\"ENQUEUED\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Duplicate event_id (expect DUPLICATE_IGNORED)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/telemetry/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "telemetry",
+                "events"
+              ]
+            },
+            "description": "Send this twice: the second answer is DUPLICATE_IGNORED and the queue does not change.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"dup-1\",\n  \"event_type\": \"VEHICLE_ARRIVED\",\n  \"vehicle_id\": \"F9\",\n  \"vehicle_type\": \"FORKLIFT\",\n  \"sequence_no\": 1,\n  \"timestamp\": \"2026-12-07T09:00:00Z\",\n  \"junction_id\": \"{{junctionId}}\",\n  \"direction\": \"WEST\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Stale sequence (expect STALE_OUT_OF_ORDER_IGNORED)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/telemetry/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "telemetry",
+                "events"
+              ]
+            },
+            "description": "Sequence 0 for a vehicle already at sequence 1.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"{{$guid}}\",\n  \"event_type\": \"VEHICLE_ARRIVED\",\n  \"vehicle_id\": \"T1\",\n  \"vehicle_type\": \"TRUCK\",\n  \"sequence_no\": 0,\n  \"timestamp\": \"2026-12-07T09:00:00Z\",\n  \"junction_id\": \"{{junctionId}}\",\n  \"direction\": \"EAST\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"stale\", () => pm.expect(pm.response.json().status).to.eql(\"STALE_OUT_OF_ORDER_IGNORED\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Emergency arrives (NORTH)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/telemetry/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "telemetry",
+                "events"
+              ]
+            },
+            "description": "Triggers a safe preemption: yellow, all-red, then green for NORTH/SOUTH.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"{{$guid}}\",\n  \"event_type\": \"VEHICLE_ARRIVED\",\n  \"vehicle_id\": \"AMB1\",\n  \"vehicle_type\": \"EMERGENCY\",\n  \"sequence_no\": 1,\n  \"timestamp\": \"2026-12-07T09:00:00Z\",\n  \"junction_id\": \"{{junctionId}}\",\n  \"direction\": \"NORTH\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Vehicle cleared",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/telemetry/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "telemetry",
+                "events"
+              ]
+            },
+            "description": "Direction is read from the stored record.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"{{$guid}}\",\n  \"event_type\": \"VEHICLE_CLEARED\",\n  \"vehicle_id\": \"T1\",\n  \"vehicle_type\": \"TRUCK\",\n  \"sequence_no\": 2,\n  \"timestamp\": \"2026-12-07T09:00:00Z\",\n  \"junction_id\": \"{{junctionId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Cleared before arrived (expect tombstone)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/telemetry/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "telemetry",
+                "events"
+              ]
+            },
+            "description": "Queues never go below 0.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"{{$guid}}\",\n  \"event_type\": \"VEHICLE_CLEARED\",\n  \"vehicle_id\": \"GHOST\",\n  \"vehicle_type\": \"TRUCK\",\n  \"sequence_no\": 1,\n  \"timestamp\": \"2026-12-07T09:00:00Z\",\n  \"junction_id\": \"{{junctionId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"tombstoned\", () => pm.expect(pm.response.json().status).to.eql(\"CLEARED_BEFORE_ARRIVED_TOMBSTONED\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Malformed payload (expect 400)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/telemetry/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "telemetry",
+                "events"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"x\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 400\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "3. Operator commands",
+      "item": [
+        {
+          "name": "Manual green request (NS)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/junctions/{{junctionId}}/commands",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "junctions",
+                "{{junctionId}}",
+                "commands"
+              ]
+            },
+            "description": "202 accepted. 409 LEASE_HELD if another operator holds the lease, 409 EMERGENCY_ACTIVE during an emergency. With auth on, the operator identity is the token name and operator_id is ignored.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"command\": \"MANUAL_GREEN_REQUEST\",\n  \"phase\": \"NS\",\n  \"operator_id\": \"op1\",\n  \"ttl_seconds\": 60\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('accepted or policy rejection', () => pm.expect([202,409]).to.include(pm.response.code));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Return to automatic",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/junctions/{{junctionId}}/commands",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "junctions",
+                "{{junctionId}}",
+                "commands"
+              ]
+            },
+            "description": "Also clears a latched DEGRADED once the controller is healthy.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"command\": \"RETURN_TO_AUTOMATIC\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('accepted or controller fault', () => pm.expect([202,409]).to.include(pm.response.code));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Raw state write (expect 400 RAW_STATE_WRITE_REJECTED)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/junctions/{{junctionId}}/commands",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "junctions",
+                "{{junctionId}}",
+                "commands"
+              ]
+            },
+            "description": "Invariant 3: clients never write signal states.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"command\": \"MANUAL_GREEN_REQUEST\",\n  \"state\": \"NS_GREEN\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 400\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "4. Controller simulation",
+      "item": [
+        {
+          "name": "Set controller AUTO_ACK",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/junctions/{{junctionId}}/controller",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "junctions",
+                "{{junctionId}}",
+                "controller"
+              ]
+            },
+            "description": "Role: simulator (disabled in production unless ENABLE_SIMULATOR_ENDPOINTS=true).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"behavior\": \"AUTO_ACK\",\n  \"delay_ms\": 200\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Set controller ALWAYS_NACK",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/junctions/{{junctionId}}/controller",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "junctions",
+                "{{junctionId}}",
+                "controller"
+              ]
+            },
+            "description": "The next lamp command is refused and the junction goes DEGRADED, all red.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"behavior\": \"ALWAYS_NACK\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Set controller OFFLINE",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/junctions/{{junctionId}}/controller",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "junctions",
+                "{{junctionId}}",
+                "controller"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"behavior\": \"OFFLINE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Set controller SLOW_ACK (4 s, longer than the 3 s watchdog)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/junctions/{{junctionId}}/controller",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "junctions",
+                "{{junctionId}}",
+                "controller"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"behavior\": \"SLOW_ACK\",\n  \"delay_ms\": 4000\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Set controller MANUAL_ACK",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/junctions/{{junctionId}}/controller",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "junctions",
+                "{{junctionId}}",
+                "controller"
+              ]
+            },
+            "description": "Never auto-replies. Use the ack request below with the pendingCommand.commandId.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"behavior\": \"MANUAL_ACK\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Simulate ACK",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/controller/ack",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "controller",
+                "ack"
+              ]
+            },
+            "description": "Set the collection variable commandId from GET junction -> pendingCommand.commandId. Unknown or late ids are audited, never a 500.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"junction_id\": \"{{junctionId}}\",\n  \"command_id\": \"{{commandId}}\",\n  \"result\": \"ACK\",\n  \"reported_state\": \"NS_YELLOW\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Simulate NACK",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/controller/ack",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "controller",
+                "ack"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"junction_id\": \"{{junctionId}}\",\n  \"command_id\": \"{{commandId}}\",\n  \"result\": \"NACK\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Simulate OFFLINE",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/controller/ack",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "controller",
+                "ack"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"junction_id\": \"{{junctionId}}\",\n  \"command_id\": \"{{commandId}}\",\n  \"result\": \"OFFLINE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Simulate delayed ACK (2 s)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/controller/ack",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "controller",
+                "ack"
+              ]
+            },
+            "description": "Answers DELIVERY_SCHEDULED; the real result is audited when the reply is delivered.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"junction_id\": \"{{junctionId}}\",\n  \"command_id\": \"{{commandId}}\",\n  \"result\": \"ACK\",\n  \"reported_state\": \"NS_YELLOW\",\n  \"delay_ms\": 2000\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Reset controller to AUTO_ACK",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/junctions/{{junctionId}}/controller",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "junctions",
+                "{{junctionId}}",
+                "controller"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"behavior\": \"AUTO_ACK\",\n  \"delay_ms\": 200\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Audit history",
+      "item": [
+        {
+          "name": "History (newest 20)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/junctions/{{junctionId}}/history?limit=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "junctions",
+                "{{junctionId}}",
+                "history"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "20"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "History filtered by event_type",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/junctions/{{junctionId}}/history?event_type=VEHICLE_ARRIVED&limit=50",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "junctions",
+                "{{junctionId}}",
+                "history"
+              ],
+              "query": [
+                {
+                  "key": "event_type",
+                  "value": "VEHICLE_ARRIVED"
+                },
+                {
+                  "key": "limit",
+                  "value": "50"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "History filtered by direction",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/junctions/{{junctionId}}/history?direction=EAST",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "junctions",
+                "{{junctionId}}",
+                "history"
+              ],
+              "query": [
+                {
+                  "key": "direction",
+                  "value": "EAST"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "History filtered by mode",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/junctions/{{junctionId}}/history?mode=EMERGENCY",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "junctions",
+                "{{junctionId}}",
+                "history"
+              ],
+              "query": [
+                {
+                  "key": "mode",
+                  "value": "EMERGENCY"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "History next page",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/junctions/{{junctionId}}/history?before_id={{beforeId}}&limit=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "junctions",
+                "{{junctionId}}",
+                "history"
+              ],
+              "query": [
+                {
+                  "key": "before_id",
+                  "value": "{{beforeId}}"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                }
+              ]
+            },
+            "description": "Set before_id to nextBeforeId from the previous page."
+          }
+        }
+      ]
+    },
+    {
+      "name": "6. Concurrency stress (run the folder with the Collection Runner)",
+      "item": [
+        {
+          "name": "Burst 1: truck arrives",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/telemetry/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "telemetry",
+                "events"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"burst-{{$guid}}\",\n  \"event_type\": \"VEHICLE_ARRIVED\",\n  \"vehicle_id\": \"BT1\",\n  \"vehicle_type\": \"TRUCK\",\n  \"sequence_no\": 1,\n  \"timestamp\": \"2026-12-07T09:00:00Z\",\n  \"junction_id\": \"{{junctionId}}\",\n  \"direction\": \"EAST\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Burst 2: emergency arrives",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/telemetry/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "telemetry",
+                "events"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"burst-{{$guid}}\",\n  \"event_type\": \"VEHICLE_ARRIVED\",\n  \"vehicle_id\": \"BE1\",\n  \"vehicle_type\": \"EMERGENCY\",\n  \"sequence_no\": 1,\n  \"timestamp\": \"2026-12-07T09:00:00Z\",\n  \"junction_id\": \"{{junctionId}}\",\n  \"direction\": \"NORTH\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Burst 3: manual override",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/junctions/{{junctionId}}/commands",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "junctions",
+                "{{junctionId}}",
+                "commands"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"command\": \"MANUAL_GREEN_REQUEST\",\n  \"phase\": \"EW\",\n  \"operator_id\": \"op1\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Burst 4: same event twice (a)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/telemetry/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "telemetry",
+                "events"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"burst-dup\",\n  \"event_type\": \"VEHICLE_ARRIVED\",\n  \"vehicle_id\": \"BF1\",\n  \"vehicle_type\": \"FORKLIFT\",\n  \"sequence_no\": 1,\n  \"timestamp\": \"2026-12-07T09:00:00Z\",\n  \"junction_id\": \"{{junctionId}}\",\n  \"direction\": \"WEST\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Burst 5: same event twice (b)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/telemetry/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "telemetry",
+                "events"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"burst-dup\",\n  \"event_type\": \"VEHICLE_ARRIVED\",\n  \"vehicle_id\": \"BF1\",\n  \"vehicle_type\": \"FORKLIFT\",\n  \"sequence_no\": 1,\n  \"timestamp\": \"2026-12-07T09:00:00Z\",\n  \"junction_id\": \"{{junctionId}}\",\n  \"direction\": \"WEST\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Check: never two greens",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/junctions/{{junctionId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "junctions",
+                "{{junctionId}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));",
+                  "const s = pm.response.json();",
+                  "const g = d => ['NORTH','SOUTH','EAST','WEST'].filter(x => d[x] === 'GREEN');",
+                  "['desiredSignals','actualSignals'].forEach(k => { const gr = g(s[k]); pm.test(k + ' has no conflicting greens', () => pm.expect(gr.every(x => ['NORTH','SOUTH'].includes(x)) || gr.every(x => ['EAST','WEST'].includes(x))).to.be.true); });",
+                  "pm.test('queues never negative', () => pm.expect(Object.values(s.queues).every(n => n >= 0)).to.be.true);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
