@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with: { node-version: 24, cache: npm }
       - run: npm ci
@@ -29,7 +29,7 @@ jobs:
     timeout-minutes: 15
     needs: test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with: { node-version: 24, cache: npm }
       - run: npm ci
@@ -47,7 +47,7 @@ jobs:
     timeout-minutes: 20
     needs: test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Docker's default image format keeps HEALTHCHECK. With podman/buildah use `--format docker` or the instruction is dropped.
       - run: docker build --target api -t bay-api .
       - run: docker build --target web -t bay-web .
@@ -70,6 +70,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: YAML syntax
         run: python3 -c "import yaml,glob;[list(yaml.safe_load_all(open(f))) for f in glob.glob('deploy/k8s/*.yaml')+['compose.yaml','.github/workflows/ci.yml','.github/dependabot.yml']];print('ok')"
