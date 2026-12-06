@@ -19,7 +19,9 @@ CREATE TABLE IF NOT EXISTS junctions (
   red_since_ew INTEGER NOT NULL,
   all_red_since INTEGER,
   manual_json TEXT,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  recovery_cause TEXT,
+  actual_since INTEGER
 );
 CREATE TABLE IF NOT EXISTS junction_vehicles (
   junction_id TEXT NOT NULL REFERENCES junctions(id),
@@ -32,12 +34,14 @@ CREATE TABLE IF NOT EXISTS junction_vehicles (
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (junction_id, vehicle_id)
 );
+CREATE INDEX IF NOT EXISTS idx_vehicles_status_updated ON junction_vehicles (junction_id, status, updated_at);
 CREATE TABLE IF NOT EXISTS processed_events (
   event_id TEXT PRIMARY KEY,
   junction_id TEXT NOT NULL,
   payload_hash TEXT NOT NULL,
   processed_at INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_events_processed_at ON processed_events (processed_at);
 CREATE TABLE IF NOT EXISTS audit_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   junction_id TEXT NOT NULL,
@@ -64,5 +68,9 @@ export function openDb(path: string): Database.Database {
   db.pragma('busy_timeout = 5000');
   db.pragma('foreign_keys = ON');
   db.exec(SCHEMA);
+  // Safe migration for DB files created before these columns existed.
+  const cols = new Set((db.pragma('table_info(junctions)') as Array<{ name: string }>).map((c) => c.name));
+  if (!cols.has('recovery_cause')) db.exec('ALTER TABLE junctions ADD COLUMN recovery_cause TEXT');
+  if (!cols.has('actual_since')) db.exec('ALTER TABLE junctions ADD COLUMN actual_since INTEGER');
   return db;
 }

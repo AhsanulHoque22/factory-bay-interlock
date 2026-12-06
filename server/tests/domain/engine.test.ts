@@ -141,6 +141,29 @@ describe('scheduler', () => {
     expect(b.EW.score).toBeCloseTo(2 + 12 + 0.25 * 10, 5);
   });
 
+  it('scores per Build_Decisions section 3: the wait term is 0.25 x the LONGEST wait, not summed per vehicle', () => {
+    const base = createJunctionState('A', 'A', 0);
+    const vs = Array.from({ length: 10 }, (_, i) => rec(`t${i}`, 'EAST', 'TRUCK', 0));
+    const st: JunctionState = { ...base, vehicles: Object.fromEntries(vs.map((v) => [v.vehicleId, v])) };
+    const b = scoreBreakdown(st, 60_000, DEFAULT_CONFIG);
+    expect(b.EW.maxWaitSec).toBe(60);
+    expect(b.EW.score).toBe(10 * (2 + 12) + 0.25 * 60); // 155
+    // mixed waits: only the longest counts
+    const mixed: JunctionState = { ...base, vehicles: { a: rec('a', 'EAST', 'FORKLIFT', 0), b: rec('b', 'EAST', 'FORKLIFT', 40_000) } };
+    expect(scoreBreakdown(mixed, 60_000, DEFAULT_CONFIG).EW.score).toBe(2 * (2 + 6) + 0.25 * 60);
+  });
+
+  it('the starvation recheck fires when the longer wait lifts the other side past the green, at the single-wait rate', () => {
+    const s = mk();
+    nsGreen(s, 'TRUCK'); // NS score 14 + 10 hysteresis = 24
+    for (let i = 0; i < 3; i++) s.arrive(`e${i}`, 'EAST', 'EMPLOYEE_VEHICLE'); // 3 x 4 = 12, wait term 0.25/s
+    const t = s.now;
+    s.runUntil(t + 47_000); // 12 + 0.25 * 47 = 23.75 < 24
+    expect(sentStates(s)).toEqual(['NS_GREEN']);
+    s.runUntil(t + 49_000); // 12 + 0.25 * 49 = 24.25 > 24
+    expect(sentStates(s)).toEqual(['NS_GREEN', 'NS_YELLOW']);
+  });
+
   it('adds hysteresis to the current green and clamps backward clock jumps to zero wait', () => {
     const base = createJunctionState('A', 'A', 0);
     const st: JunctionState = {
@@ -200,6 +223,48 @@ describe('emergency tier', () => {
     expect(s.state.actual).toBe('NS_GREEN'); // the yellow was never truncated, nothing hung
   });
 
+  it('a lost CLEARED cannot hold a side forever: after MAX_EMERGENCY_MS the emergency expires and the vehicle counts as a normal one', () => {
+    const s = mk();
+    nsGreen(s, 'TRUCK');
+    s.arrive('n2', 'NORTH', 'TRUCK');
+    s.arrive('amb', 'EAST', 'EMERGENCY');
+    s.advance(10_000);
+    expect(s.state.mode).toBe('EMERGENCY');
+    expect(s.state.actual).toBe('EW_GREEN');
+    s.advance(DEFAULT_CONFIG.MAX_EMERGENCY_MS + 1000);
+    expect(s.auditTypes()).toContain('EMERGENCY_EXPIRED');
+    expect(s.state.mode).toBe('AUTOMATIC');
+    expect(s.state.vehicles.amb).toMatchObject({ status: 'ACTIVE', vehicleType: 'TRUCK' });
+    expect(s.queues.EAST).toBe(1);
+    s.advance(120_000); // the waiting NS trucks now win the normal scoring
+    expect(s.state.actual).toBe('NS_GREEN');
+  });
+
+  it('an emergency within the window is not expired', () => {
+    const s = mk();
+    nsGreen(s);
+    s.arrive('amb', 'EAST', 'EMERGENCY');
+    s.advance(DEFAULT_CONFIG.MAX_EMERGENCY_MS - 5000);
+    expect(s.state.mode).toBe('EMERGENCY');
+    expect(s.auditTypes()).not.toContain('EMERGENCY_EXPIRED');
+  });
+
+  it('a frozen ALL_RED target switches to a NEW emergency on the other side before GREEN is issued', () => {
+    const s = mk();
+    nsGreen(s, 'TRUCK');
+    s.arrive('e1', 'EAST');
+    s.clear('n1');
+    s.advance(5500);
+    expect(s.state.actual).toBe('ALL_RED');
+    expect(s.state.targetPhase).toBe('EW');
+    expect(s.state.pending).toBeNull();
+    s.arrive('amb', 'NORTH', 'EMERGENCY'); // other side, inside the 2 s hold
+    expect(s.state.targetPhase).toBe('NS');
+    s.advance(3000);
+    expect(sentStates(s)).toEqual(['NS_GREEN', 'NS_YELLOW', 'ALL_RED', 'NS_GREEN']);
+    expect(s.state.actual).toBe('NS_GREEN');
+  });
+
   it('among emergencies prefers the current green, else earliest arrival', () => {
     const s = mk();
     nsGreen(s);
@@ -256,6 +321,30 @@ describe('timers and epochs', () => {
     expect(s.sent.length).toBe(sends);
     s.advance(10_000);
     expect(s.state.actual).toBe('EW_GREEN');
+  });
+
+  it('an early YELLOW_DONE is a NOOP that re-arms for the remaining time', () => {
+    const s = mk();
+    nsGreen(s);
+    s.arrive('e1', 'EAST');
+    s.clear('n1');
+    s.advance(1000);
+    expect(s.state.actual).toBe('NS_YELLOW');
+    const since = s.state.actualSince!;
+    const r = apply(s.state, { kind: 'TIMER', timer: 'YELLOW_DONE', epoch: s.state.epoch }, since + 4999);
+    expect(r.outcome.code).toBe('NOOP');
+    expect(r.effects.filter((e) => e.kind === 'SCHEDULE')).toEqual([{ kind: 'SCHEDULE', timer: 'YELLOW_DONE', afterMs: 1, epoch: s.state.epoch }]);
+    expect(r.effects.filter((e) => e.kind === 'SEND')).toEqual([]);
+  });
+
+  it('an early ACK_TIMEOUT is a NOOP that re-arms for the remaining time', () => {
+    const s = mk({ kind: 'NEVER' });
+    s.arrive('n1', 'NORTH');
+    s.advance(2000);
+    const p = s.state.pending!;
+    const r = apply(s.state, { kind: 'TIMER', timer: 'ACK_TIMEOUT', epoch: s.state.epoch }, p.sentAt + 2990);
+    expect(r.outcome.code).toBe('NOOP');
+    expect(r.effects.filter((e) => e.kind === 'SCHEDULE')).toEqual([{ kind: 'SCHEDULE', timer: 'ACK_TIMEOUT', afterMs: 10, epoch: s.state.epoch }]);
   });
 
   it('a timer whose action is no longer applicable is a NOOP', () => {
@@ -383,6 +472,18 @@ describe('controller faults', () => {
       for (let i = 1; i < times.length; i++) expect(times[i]! - times[i - 1]!).toBe(DEFAULT_CONFIG.FAILSAFE_RETRY_MS);
     });
   }
+
+  it('a controller slower than the retry interval still clears the failsafe: retries re-send the SAME command id', () => {
+    const s = mk({ kind: 'AUTO_ACK', delayMs: 4000 }); // slower than the 3 s watchdog and the 3 s retry
+    s.arrive('n1', 'NORTH');
+    s.advance(25_000);
+    expect(s.state.mode).toBe('DEGRADED');
+    expect(s.state.pending).toBeNull();
+    expect(s.state.controllerStatus).toBe('ONLINE');
+    const ids = s.sent.filter((c) => c.purpose === 'FAILSAFE').map((c) => c.commandId);
+    expect(new Set(ids).size).toBe(1);
+    expect(ids.length).toBeGreaterThanOrEqual(2); // it did retry
+  });
 
   it('the NACK apply itself emits exactly one failsafe SEND', () => {
     const s = mk({ kind: 'NEVER' });

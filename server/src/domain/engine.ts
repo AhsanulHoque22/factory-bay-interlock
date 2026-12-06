@@ -21,6 +21,8 @@ import {
   type Outcome,
   type OutcomeCode,
   type Phase,
+  copyVehicles,
+  newVehicleMap,
   type SignalState,
   type CommandPurpose,
   type TimerKind,
@@ -47,7 +49,7 @@ export function createJunctionState(id: string, name: string, nowMs: number): Ju
     allRedSince: nowMs,
     manual: null,
     recoveryCause: null,
-    vehicles: {},
+    vehicles: newVehicleMap(),
     updatedAt: nowMs,
   };
 }
@@ -162,9 +164,43 @@ function retarget(c: Ctx) {
   if (want && st.targetPhase !== want) st.targetPhase = want;
 }
 
+/**
+ * ACTIVE emergencies older than MAX_EMERGENCY_MS stop counting: the vehicle stays as a normal TRUCK-weight
+ * vehicle, so a lost CLEARED cannot hold a side forever.
+ */
+function expireEmergencies(c: Ctx) {
+  const st = c.st;
+  let copied = false;
+  for (const v of Object.values(st.vehicles)) {
+    if (v.status !== 'ACTIVE' || v.vehicleType !== 'EMERGENCY' || c.now - v.arrivedAt < c.cfg.MAX_EMERGENCY_MS) continue;
+    if (!copied) {
+      st.vehicles = copyVehicles(st.vehicles);
+      copied = true;
+    }
+    st.vehicles[v.vehicleId] = { ...v, vehicleType: 'TRUCK' };
+    audit(c, 'EMERGENCY_EXPIRED', v.direction, { vehicleId: v.vehicleId, afterMs: c.now - v.arrivedAt });
+  }
+}
+
+/** Re-evaluate at the earliest expiry so it happens without another event (STARVATION_CHECK just re-runs settle). */
+function armEmergencyExpiry(c: Ctx) {
+  if (c.st.mode === 'DEGRADED') return; // settle does nothing while DEGRADED; the recovery settle expires them
+  let first = Infinity;
+  for (const v of Object.values(c.st.vehicles)) {
+    if (v.status === 'ACTIVE' && v.vehicleType === 'EMERGENCY') first = Math.min(first, v.arrivedAt + c.cfg.MAX_EMERGENCY_MS);
+  }
+  if (first !== Infinity) schedule(c, 'STARVATION_CHECK', Math.max(1, first - c.now));
+}
+
 function settle(c: Ctx) {
+  settleInner(c);
+  armEmergencyExpiry(c);
+}
+
+function settleInner(c: Ctx) {
   const st = c.st;
   if (st.mode === 'DEGRADED') return;
+  expireEmergencies(c);
   syncEmergency(c);
   const stable = st.pending === null && st.desired === st.actual && (isGreen(st.actual) || st.actual === 'ALL_RED');
   if (!stable) return retarget(c);
@@ -194,8 +230,8 @@ function settleAllRed(c: Ctx) {
   const st = c.st;
   let want: Phase | null;
   if (st.mode === 'MANUAL' && st.manual) want = st.manual.phase;
+  else if (st.mode === 'EMERGENCY') want = pickEmergencyPhase(st); // green is not issued yet, so an emergency may still retarget
   else if (st.targetPhase) want = st.targetPhase; // frozen once ALL_RED began
-  else if (st.mode === 'EMERGENCY') want = pickEmergencyPhase(st);
   else want = pickFromAllRed(st, c.now, c.cfg);
   if (!want) {
     st.targetPhase = null;
@@ -337,6 +373,10 @@ function handleTimer(c: Ctx, timer: TimerKind): boolean {
         issue(c, 'ALL_RED', 'TRANSITION', true);
         return true;
       }
+      // Fired early (timer jitter): stay a NOOP but re-arm for what is left of the yellow.
+      if (st.mode !== 'DEGRADED' && st.pending === null && isYellow(st.actual) && st.desired === st.actual) {
+        schedule(c, 'YELLOW_DONE', Math.max(1, c.cfg.YELLOW_MS - (c.now - (st.actualSince ?? 0))));
+      }
       return false;
     case 'ALL_RED_DONE': {
       if (st.mode === 'DEGRADED') {
@@ -358,7 +398,11 @@ function handleTimer(c: Ctx, timer: TimerKind): boolean {
     }
     case 'ACK_TIMEOUT': {
       const p = st.pending;
-      if (!p || c.now - p.sentAt < c.cfg.ACK_TIMEOUT_MS) return false;
+      if (!p) return false;
+      if (c.now - p.sentAt < c.cfg.ACK_TIMEOUT_MS) {
+        schedule(c, 'ACK_TIMEOUT', Math.max(1, c.cfg.ACK_TIMEOUT_MS - (c.now - p.sentAt))); // fired early: re-arm
+        return false;
+      }
       if (p.purpose === 'FAILSAFE') {
         st.controllerStatus = 'OFFLINE'; // quiet: the failsafe itself never re-trips the watchdog
         return true;
@@ -377,7 +421,10 @@ function handleTimer(c: Ctx, timer: TimerKind): boolean {
     }
     case 'FAILSAFE_RETRY': {
       if (st.mode !== 'DEGRADED' || st.pending?.purpose !== 'FAILSAFE') return false;
-      issue(c, 'ALL_RED', 'FAILSAFE', false);
+      // Re-send the SAME command id: a slow controller's ACK for any attempt still matches `pending`.
+      c.fx.push({ kind: 'SEND', commandId: st.pending.commandId, state: 'ALL_RED', purpose: 'FAILSAFE' });
+      schedule(c, 'ACK_TIMEOUT', c.cfg.ACK_TIMEOUT_MS);
+      audit(c, 'COMMAND_SENT', null, { commandId: st.pending.commandId, state: 'ALL_RED', purpose: 'FAILSAFE', epoch: st.epoch, resend: true });
       schedule(c, 'FAILSAFE_RETRY', c.cfg.FAILSAFE_RETRY_MS);
       return true;
     }
@@ -447,7 +494,7 @@ export function apply(
 
   if (!acted) {
     // Nothing changed: hand back the original state, keep only the audit rows.
-    return { state, effects: c.fx.filter((e) => e.kind === 'AUDIT'), outcome };
+    return { state, effects: c.fx.filter((e) => e.kind === 'AUDIT' || e.kind === 'SCHEDULE'), outcome };
   }
   st.updatedAt = nowMs;
   assertSafe(st);

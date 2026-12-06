@@ -13,7 +13,7 @@ export interface RouteDeps {
 
 export function registerRoutes(app: FastifyInstance, { coordinator, store, controller }: RouteDeps): void {
   const requireJunction = (id: string) => {
-    if (!store.loadJunction(id)) throw new AppError(404, 'JUNCTION_NOT_FOUND', `Junction ${id} not found`);
+    if (!store.hasJunction(id)) throw new AppError(404, 'JUNCTION_NOT_FOUND', `Junction ${id} not found`);
   };
 
   app.get('/api/health', async () => coordinator.health());
@@ -85,6 +85,8 @@ export function registerRoutes(app: FastifyInstance, { coordinator, store, contr
     return { applied: o.code === 'ACK_APPLIED', outcome: o.code };
   });
 
+  // No junction lock needed: setBehavior is a synchronous in-memory write, and the coordinator calls
+  // controller.send synchronously, so the two can never interleave mid-update.
   app.put<{ Params: { id: string } }>('/api/junctions/:id/controller', async (req) => {
     const b = parse(controllerBody, req.body);
     requireJunction(req.params.id);

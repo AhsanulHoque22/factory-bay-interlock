@@ -15,10 +15,10 @@ export const telemetryBody = z
   .object({
     event_id: z.string().min(1).max(200),
     event_type: z.enum(['VEHICLE_ARRIVED', 'VEHICLE_CLEARED']),
-    vehicle_id: z.string().min(1).max(100),
+    vehicle_id: z.string().min(1).max(64),
     vehicle_type: z.enum(['EMERGENCY', 'TRUCK', 'FORKLIFT', 'EMPLOYEE_VEHICLE']),
     sequence_no: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
-    timestamp: z.union([z.string().min(1), z.number()]),
+    timestamp: z.union([z.string().min(1).max(64), z.number()]),
     junction_id: z.string().min(1).max(12).optional(),
     direction: DIRECTION.optional(),
   })

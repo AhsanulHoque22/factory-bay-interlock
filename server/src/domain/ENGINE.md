@@ -15,10 +15,11 @@ Other exports: `createJunctionState(id, name, nowMs)`, `queuesOf(vehicles)`, `la
 3. Only after the commit, execute the other effects in list order:
    - `CANCEL_TIMERS`: cancel every timer you hold for this junction. SCHEDULEs that follow it in the same list are new.
    - `SCHEDULE {timer, afterMs, epoch}`: arm a timer. On fire, call `apply(state, {kind:'TIMER', timer, epoch}, now)` through the mutex. Always pass the epoch from the effect, never the current one. Stale epochs are dropped by the engine.
-   - `SEND {commandId, state, purpose}`: hand the command to the controller adapter. Do it outside the lock. Its reply (ACK, NACK, OFFLINE, or nothing) comes back as `{kind:'ACK', reply:{commandId, result, reportedState}}`. For ACK, `reportedState` is required (the adapter echoes the commanded state when healthy).
+   - `SEND {commandId, state, purpose}`: hand the command to the controller adapter, after the commit but still inside the per-junction lock (so send order equals commit order; the adapter's reply is asynchronous, so the lock is not held across its latency). A throw from the adapter is audited as `COMMAND_SEND_FAILED` and the ACK watchdog degrades the junction. Its reply (ACK, NACK, OFFLINE, or nothing) comes back as `{kind:'ACK', reply:{commandId, result, reportedState}}`. For ACK, `reportedState` is required (the adapter echoes the commanded state when healthy).
 4. The event_id dedupe table is yours, before calling `apply`.
 5. Timers are not persisted. After a restart load the state and apply `{kind:'BOOT'}` exactly once, then run the effects it returns. Do not re-arm anything from before the crash.
-6. Persist the whole `JunctionState`, including the optional `recoveryCause` and `actualSince`.
+6. Persist the whole `JunctionState`, including the optional `recoveryCause` and `actualSince` (columns `recovery_cause`, `actual_since`; `openDb` adds them to older files). Write only the vehicle rows whose record object changed, and load vehicles as ACTIVE records plus the event's own vehicle (the sequence tracker reads no other record), so per-event cost does not grow with the tombstone count.
+7. `JunctionState.vehicles` has no prototype (`newVehicleMap`, `copyVehicles`): vehicle ids such as `__proto__` or `constructor` are valid keys. Look up with `Object.hasOwn`, never spread the map.
 
 ## Inputs
 
@@ -42,7 +43,7 @@ Other exports: `createJunctionState(id, name, nowMs)`, `queuesOf(vehicles)`, `la
 - Timers start from the ACK, never from the send.
 - Ignored (audit `ACK_IGNORED`, state unchanged): no pending command or different id. `ACK_IGNORED_STALE` if the id looks like one this junction already issued (`cmdSeq` parsed from the id is <= `state.cmdSeq`), else `ACK_IGNORED_UNKNOWN_COMMAND`. An ACK without a valid `reportedState` is `INVALID`.
 - Faults (all go to DEGRADED, desired ALL_RED, exactly one FAILSAFE `SEND`, epoch+1, `SCHEDULE FAILSAFE_RETRY`): NACK reply (reason NACK), OFFLINE reply (OFFLINE), `ACK_TIMEOUT` firing for an unanswered non-failsafe command (ACK_TIMEOUT), ACK whose `reportedState` differs from the command (DIVERGENCE; `actual` is set to what was reported). The outcome for a handled fault reply is `ACK_APPLIED`.
-- Failsafe never re-trips: a NACK, OFFLINE, timeout or diverging reply on a FAILSAFE command only updates `controllerStatus`. `FAILSAFE_RETRY` (every `FAILSAFE_RETRY_MS`, 3 s) re-sends ALL_RED with a new command id (same epoch) while the failsafe is unanswered. A good ACK ends the retries. The junction stays latched DEGRADED until `RETURN_TO_AUTOMATIC`.
+- Failsafe never re-trips: a NACK, OFFLINE, timeout or diverging reply on a FAILSAFE command only updates `controllerStatus`. `FAILSAFE_RETRY` (every `FAILSAFE_RETRY_MS`, 3 s) re-sends ALL_RED with the SAME command id while the failsafe is unanswered (a new id would orphan the ACK of a controller slower than the retry interval). A late duplicate ACK is then `ACK_IGNORED_STALE`. A good ACK ends the retries. The junction stays latched DEGRADED until `RETURN_TO_AUTOMATIC`.
 
 ## Timers
 
@@ -50,21 +51,21 @@ All are stamped with the epoch current at the end of the `apply` that scheduled 
 
 | Timer | Scheduled | On fire |
 |---|---|---|
-| `ACK_TIMEOUT` | with every SEND | still pending and >= 3 s old: DEGRADED(ACK_TIMEOUT) (quiet for FAILSAFE) |
-| `YELLOW_DONE` | on yellow ACK, +5 s | issues ALL_RED. Refused (NOOP) if the yellow has run less than 5 s |
+| `ACK_TIMEOUT` | with every SEND | still pending and >= 3 s old: DEGRADED(ACK_TIMEOUT) (quiet for FAILSAFE). Fired early: NOOP, re-arms for the remainder |
+| `YELLOW_DONE` | on yellow ACK, +5 s | issues ALL_RED. Fired early (less than 5 s since `actualSince`): NOOP, and it re-arms itself for the remaining time |
 | `ALL_RED_DONE` | on ALL_RED ACK or when a green is blocked only by the hold, for the remaining hold | stable ALL_RED: issue green (if the hold has elapsed). Recovery: return to AUTOMATIC |
 | `MIN_GREEN_EXPIRED` | when a switch is blocked only by min-green | scheduler re-evaluates |
-| `STARVATION_CHECK` | when a switch is blocked and the other side will cross the 60 s cap or out-score the green plus hysteresis | scheduler re-evaluates |
+| `STARVATION_CHECK` | when a switch is blocked and the other side will cross the 60 s cap or out-score the green plus hysteresis; also at the earliest `MAX_EMERGENCY_MS` expiry while an emergency is ACTIVE | scheduler re-evaluates (and expires old emergencies) |
 | `LEASE_EXPIRED` | on manual grant and after every epoch bump while a lease exists | if the lease really expired: audit `MANUAL_EXPIRED`, AUTOMATIC, scheduler runs |
-| `FAILSAFE_RETRY` | on entering DEGRADED and after each retry | see faults |
+| `FAILSAFE_RETRY` | on entering DEGRADED and after each retry | re-sends the SAME failsafe command id (see faults) |
 
-Duplicate timers can exist (for example two MIN_GREEN rechecks). They are harmless: the second one re-evaluates and finds nothing to do (`NOOP`).
+Duplicate timers are harmless (the second re-evaluates and finds nothing to do). The application layer keeps at most one armed `MIN_GREEN_EXPIRED` and one `STARVATION_CHECK` per junction and epoch (the earliest due wins), so a burst of arrivals does not pile up timers. `CANCEL_TIMERS` is unchanged.
 
 ## Scheduler rules (summary)
 
 - Runs only from a stable GREEN or ALL_RED with no pending command. During a clearance only retargeting happens (and never bumps the epoch). The target freezes once desired is ALL_RED.
-- DEGRADED: nothing runs. EMERGENCY (any ACTIVE emergency vehicle, outside DEGRADED): the emergency phase goes green. Already green: hold. May start before min-green; never truncates a running yellow or all-red. Revokes a lease (`MANUAL_PREEMPTED_BY_EMERGENCY`), audits `EMERGENCY_PREEMPTION`, and when the last emergency clears audits `RETURN_TO_AUTOMATIC` and mode is AUTOMATIC again.
-- MANUAL holds the lease phase. AUTOMATIC scores phases (`DEFAULT_CONFIG`, `scoreBreakdown`), with hysteresis, min-green, an empty green side switching early, and the 60 s red-wait cap.
+- DEGRADED: nothing runs. EMERGENCY (any ACTIVE emergency vehicle younger than `MAX_EMERGENCY_MS`, 120 s, outside DEGRADED; an older one is converted to a TRUCK-weight vehicle and audited `EMERGENCY_EXPIRED`, so a lost CLEARED cannot hold a side forever): the emergency phase goes green. While ALL_RED is frozen and GREEN is not yet issued, a new emergency on the other side retargets the frozen phase (earliest emergency wins, so it does not flip-flop). Already green: hold. May start before min-green; never truncates a running yellow or all-red. Revokes a lease (`MANUAL_PREEMPTED_BY_EMERGENCY`), audits `EMERGENCY_PREEMPTION`, and when the last emergency clears audits `RETURN_TO_AUTOMATIC` and mode is AUTOMATIC again.
+- MANUAL holds the lease phase. AUTOMATIC scores phases (`DEFAULT_CONFIG`, `scoreBreakdown`): `score = sum over waiting vehicles of (W_COUNT + W_TYPE[type]) + W_WAIT_PER_SEC * maxWaitSec + HYSTERESIS if current green` (the wait term is added once, for the longest wait; ten trucks waiting 60 s score 10 x 14 + 15 = 155), with hysteresis, min-green, an empty green side switching early, and the 60 s red-wait cap.
 - GREEN is issued only when `canIssueGreen` is true: confirmed `actual = desired = ALL_RED`, no pending command, `now - allRedSince >= 2 s`, not DEGRADED, and the phase matches an active manual lease.
 - The only places desired may jump to ALL_RED without YELLOW are FAILSAFE and RECOVERY commands (DEGRADED).
 
@@ -74,10 +75,10 @@ Duplicate timers can exist (for example two MIN_GREEN rechecks). They are harmle
 
 ## Audit event types emitted
 
-VEHICLE_ARRIVED, VEHICLE_CLEARED, STALE_OUT_OF_ORDER_IGNORED, CLEARED_BEFORE_ARRIVED_TOMBSTONED, COMMAND_SENT, ACK_APPLIED, ACK_IGNORED, STATE_CHANGED, ACK_TIMEOUT, NACK, CONTROLLER_OFFLINE, MANUAL_GRANTED, MANUAL_REJECTED, MANUAL_EXPIRED (also used when a lease is dropped by DEGRADED), MANUAL_PREEMPTED_BY_EMERGENCY, RETURN_TO_AUTOMATIC, EMERGENCY_PREEMPTION, CRASH_RECOVERY_STARTED, CRASH_RECOVERY_COMPLETE, DEGRADED_ENTERED, DEGRADED_CLEARED. Not emitted here (yours): JUNCTION_CREATED, DUPLICATE_IGNORED, IDEMPOTENCY_MISMATCH.
+VEHICLE_ARRIVED, VEHICLE_CLEARED, STALE_OUT_OF_ORDER_IGNORED, CLEARED_BEFORE_ARRIVED_TOMBSTONED, COMMAND_SENT, ACK_APPLIED, ACK_IGNORED, STATE_CHANGED, ACK_TIMEOUT, NACK, CONTROLLER_OFFLINE, MANUAL_GRANTED, MANUAL_REJECTED, MANUAL_EXPIRED (also used when a lease is dropped by DEGRADED), MANUAL_PREEMPTED_BY_EMERGENCY, RETURN_TO_AUTOMATIC, EMERGENCY_PREEMPTION, CRASH_RECOVERY_STARTED, CRASH_RECOVERY_COMPLETE, DEGRADED_ENTERED, DEGRADED_CLEARED, EMERGENCY_EXPIRED. Not emitted here (yours): JUNCTION_CREATED, DUPLICATE_IGNORED, IDEMPOTENCY_MISMATCH, COMMAND_SEND_FAILED.
 
 ## Known limits
 
-- The tombstone map grows with distinct vehicle ids.
+- Tombstones (CLEARED records) older than 1 h are deleted by the application layer, and `processed_events` older than 24 h are pruned (every 200 runs and on boot). Tradeoff: a sequence replay older than that window for a purged vehicle id would be accepted as a new event. ACTIVE records are never purged.
 - The engine trusts `nowMs` to be wall-clock epoch ms. A backward jump only clamps waits to 0.
 - `scoreBreakdown.maxWaitSec` is 0 for the phase that is currently green or yellow.

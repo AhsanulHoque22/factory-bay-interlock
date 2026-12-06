@@ -18,6 +18,8 @@ export function makeJunction(id: string, over: Partial<JunctionState> = {}): Jun
     redSince: { NS: 1000, EW: 1000 },
     allRedSince: 1000,
     manual: null,
+    recoveryCause: null,
+    actualSince: 1000,
     vehicles: {},
     updatedAt: 1000,
     ...over,

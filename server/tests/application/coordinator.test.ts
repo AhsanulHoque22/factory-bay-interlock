@@ -126,7 +126,11 @@ describe('controller faults', () => {
     expect(ok.status).toBe(202);
     await t.clock.advance(2300);
     expect((await snap(t)).mode).not.toBe('DEGRADED');
-    expect((await history(t)).map((h) => h.eventType)).toContain('DEGRADED_CLEARED');
+    const types = (await history(t)).map((h) => h.eventType);
+    expect(types).toContain('DEGRADED_CLEARED');
+    expect(types).not.toContain('CRASH_RECOVERY_COMPLETE');
+    const cleared = (await history(t)).find((h) => h.eventType === 'DEGRADED_CLEARED')!;
+    expect(cleared.details.cause).toBe('OPERATOR');
   });
 });
 
@@ -228,5 +232,144 @@ describe('graceful close', () => {
     await t.app.close();
     expect(t.clock.pendingTimers()).toBe(0);
     expect(() => t.store.listJunctions()).toThrow();
+  });
+});
+
+describe('yellow is never truncated through the persisted path', () => {
+  class EarlyClock extends FakeClock {
+    override setTimeout(fn: () => void, ms: number): unknown {
+      // Never 0 for a positive delay: a same-instant re-arm would spin the virtual clock forever.
+      return super.setTimeout(fn, ms > 0 ? Math.max(1, ms - 1) : 0);
+    }
+  }
+  it('timers firing 1 ms early still give a full 5 s yellow and reach EW_GREEN', async () => {
+    const t = await makeApp({ clock: new EarlyClock() });
+    await t.call('POST', '/api/junctions', { id: 'A', name: 'A' });
+    await t.call('POST', '/api/telemetry/events', ev({ vehicle_id: 'n1' }));
+    await t.clock.advance(2500);
+    await t.call('POST', '/api/telemetry/events', ev({ vehicle_id: 'e1', direction: 'EAST' }));
+    await t.call('POST', '/api/telemetry/events', ev({ vehicle_id: 'n1', event_type: 'VEHICLE_CLEARED', sequence_no: 2 }));
+    await t.clock.advance(30_000);
+    expect((await snap(t)).actualState).toBe('EW_GREEN');
+    const acks = (await history(t, 'A', '&event_type=STATE_CHANGED')).reverse();
+    const yellow = acks.find((a) => a.details.to === 'NS_YELLOW')!;
+    const red = acks.find((a) => a.details.to === 'ALL_RED')!;
+    expect(red.createdAt - yellow.createdAt).toBeGreaterThanOrEqual(5000);
+  });
+});
+
+describe('slow controller failsafe', () => {
+  it('SLOW_ACK: the failsafe ACK lands despite retries, so RETURN_TO_AUTOMATIC is accepted', async () => {
+    const t = await makeApp();
+    await t.call('POST', '/api/junctions', { id: 'A', name: 'A' });
+    await t.call('PUT', '/api/junctions/A/controller', { behavior: 'SLOW_ACK' });
+    await t.call('POST', '/api/telemetry/events', ev());
+    await t.clock.advance(2000 + 3100);
+    expect((await snap(t)).mode).toBe('DEGRADED');
+    await t.clock.advance(15_000);
+    expect((await snap(t)).controllerStatus).toBe('ONLINE');
+    await t.call('PUT', '/api/junctions/A/controller', { behavior: 'AUTO_ACK' });
+    expect((await t.call('POST', '/api/junctions/A/commands', { command: 'RETURN_TO_AUTOMATIC' })).status).toBe(202);
+  });
+});
+
+describe('controller and coordinator hygiene', () => {
+  it('a throwing controller.send never turns a committed change into a 500; it is audited and the watchdog degrades', async () => {
+    const t = await makeApp();
+    await t.call('POST', '/api/junctions', { id: 'A', name: 'A' });
+    t.controller.send = () => {
+      throw new Error('plc unreachable');
+    };
+    const r = await t.call('POST', '/api/telemetry/events', ev());
+    expect(r.status).toBe(200);
+    expect(r.body.status).toBe('ENQUEUED');
+    await t.clock.advance(2000);
+    expect((await history(t)).map((h) => h.eventType)).toContain('COMMAND_SEND_FAILED');
+    await t.clock.advance(3100);
+    expect((await snap(t)).mode).toBe('DEGRADED');
+    expect((await snap(t)).modeReason).toBe('ACK_TIMEOUT');
+  });
+
+  it('commands are handed to the controller while the junction lock is still held', async () => {
+    const t = await makeApp();
+    await t.call('POST', '/api/junctions', { id: 'A', name: 'A' });
+    const log: string[] = [];
+    const realSend = t.controller.send.bind(t.controller);
+    t.controller.send = (id, cmd, state) => {
+      log.push(`send ${state}`);
+      realSend(id, cmd, state);
+    };
+    const realLoad = t.store.loadJunction.bind(t.store);
+    t.store.loadJunction = ((id: string, o?: any) => {
+      log.push('load');
+      return realLoad(id, o);
+    }) as typeof t.store.loadJunction;
+    await t.call('POST', '/api/telemetry/events', ev({ vehicle_id: 'n1' }));
+    log.length = 0;
+    // the 2 s timer issues NS_GREEN; a telemetry request queued behind it must load only after the send
+    const advance = t.clock.advance(2000);
+    const queued = t.call('POST', '/api/telemetry/events', ev({ vehicle_id: 'n2' }));
+    await Promise.all([advance, queued]);
+    const iSend = log.indexOf('send NS_GREEN');
+    expect(iSend).toBeGreaterThanOrEqual(0);
+    // every load that follows the send's own load belongs to a later critical section
+    expect(log.slice(0, iSend).filter((x) => x === 'load').length).toBeLessThanOrEqual(2);
+  });
+
+  it('shutdown disposes the controller and later delayed replies are no-ops', async () => {
+    const t = await makeApp();
+    await t.call('POST', '/api/junctions', { id: 'A', name: 'A' });
+    await t.call('PUT', '/api/junctions/A/controller', { behavior: 'MANUAL_ACK' });
+    await t.call('POST', '/api/controller/ack', { junction_id: 'A', command_id: 'x', result: 'ACK', reported_state: 'ALL_RED', delay_ms: 5000 });
+    expect(t.clock.pendingTimers()).toBeGreaterThan(0);
+    t.coordinator.shutdown();
+    expect(t.clock.pendingTimers()).toBe(0);
+    t.coordinator.deliverReplyLater('A', { commandId: 'x', result: 'NACK' }, 100);
+    expect(t.clock.pendingTimers()).toBe(0);
+    expect((await t.coordinator.handleReply('A', { commandId: 'x', result: 'NACK' })).code).toBe('NOOP');
+    await expect(t.coordinator.operate('A', { command: 'RETURN_TO_AUTOMATIC' })).rejects.toMatchObject({ code: 'SHUTTING_DOWN' });
+  });
+
+  it('caps pending delayed ACKs per junction at 100 with 429 TOO_MANY_PENDING', async () => {
+    const t = await makeApp();
+    await t.call('POST', '/api/junctions', { id: 'A', name: 'A' });
+    const body = { junction_id: 'A', command_id: 'x', result: 'NACK', delay_ms: 30_000 };
+    for (let i = 0; i < 100; i++) expect((await t.call('POST', '/api/controller/ack', body)).status).toBe(200);
+    const over = await t.call('POST', '/api/controller/ack', body);
+    expect(over.status).toBe(429);
+    expect(over.body.error.code).toBe('TOO_MANY_PENDING');
+    await t.clock.advance(31_000); // delivered: the slot frees up
+    expect((await t.call('POST', '/api/controller/ack', body)).status).toBe(200);
+  });
+});
+
+describe('limits and idempotency hygiene', () => {
+  it('caps junctions at 50 with 409 JUNCTION_LIMIT', async () => {
+    const t = await makeApp();
+    for (let i = 0; i < 50; i++) expect((await t.call('POST', '/api/junctions', { name: `J${i}` })).status).toBe(201);
+    const over = await t.call('POST', '/api/junctions', { name: 'one too many' });
+    expect(over.status).toBe(409);
+    expect(over.body.error.code).toBe('JUNCTION_LIMIT');
+  });
+
+  it('hashes the RESOLVED junction id: the same event with and without junction_id is a plain duplicate', async () => {
+    const t = await makeApp();
+    await t.call('POST', '/api/junctions', { id: 'A', name: 'A' });
+    const { junction_id: _j, ...implicit } = ev({ event_id: 'same-event', direction: 'EAST' });
+    expect((await t.call('POST', '/api/telemetry/events', implicit)).body.status).toBe('ENQUEUED');
+    expect((await t.call('POST', '/api/telemetry/events', { ...implicit, junction_id: 'A' })).body.status).toBe('DUPLICATE_IGNORED');
+    const types = (await history(t)).map((h) => h.eventType);
+    expect(types).toContain('DUPLICATE_IGNORED');
+    expect(types).not.toContain('IDEMPOTENCY_MISMATCH');
+  });
+
+  it('history limit above 500 is clamped to 500, not rejected', async () => {
+    const t = await makeApp();
+    await t.call('POST', '/api/junctions', { id: 'A', name: 'A' });
+    for (let i = 0; i < 520; i++) await t.call('POST', '/api/telemetry/events', ev({ vehicle_id: `v${i}`, direction: 'EAST', event_id: `lim${i}` }));
+    const r = await t.call('GET', '/api/junctions/A/history?limit=100000');
+    expect(r.status).toBe(200);
+    expect(r.body.items).toHaveLength(500);
+    expect(r.body.nextBeforeId).not.toBeNull();
   });
 });

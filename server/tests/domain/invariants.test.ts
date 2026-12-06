@@ -19,9 +19,9 @@ const BEHAVIORS: ControllerBehavior[] = [
 ];
 
 type Chk = ReturnType<typeof makeInvariantChecker>;
-export function fuzz(seed: number, steps: number, wrap?: (c: Chk) => Chk) {
+export function fuzz(seed: number, steps: number, wrap?: (c: Chk) => Chk, earlyMs = 0) {
   const r = prng(seed);
-  const s = new Simulator({ startMs: 1_700_000_000_000 + r.int(1000) });
+  const s = new Simulator({ startMs: 1_700_000_000_000 + r.int(1000), earlyMs });
   s.onStep = wrap ? wrap(makeInvariantChecker()) : makeInvariantChecker();
   const ids = Array.from({ length: 8 }, (_, i) => `v${i}`);
   const seqs: Record<string, number> = {};
@@ -65,6 +65,27 @@ describe('safety invariants under random operation', () => {
       }
     }
     expect(steps).toBeGreaterThan(40_000);
+  });
+
+  it('holds when every timer fires 1 ms early (yellow is never truncated, nothing stalls)', () => {
+    for (let seed = 1; seed <= 150; seed++) {
+      try {
+        fuzz(seed, 120, undefined, 1);
+      } catch (e) {
+        throw new Error(`seed ${seed}: ${(e as Error).message}`);
+      }
+    }
+  });
+
+  it('early timers do not stall the clearance sequence', () => {
+    const s = new Simulator({ earlyMs: 1 });
+    s.onStep = makeInvariantChecker();
+    s.arrive('n1', 'NORTH');
+    s.advance(2500);
+    s.arrive('e1', 'EAST');
+    s.clear('n1');
+    s.advance(30_000);
+    expect(s.state.actual).toBe('EW_GREEN');
   });
 
   it('is deterministic: the same seed gives an identical final state and command log', () => {

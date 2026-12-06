@@ -28,6 +28,8 @@ const DEFAULT_DELAY: Record<ControllerBehavior, number> = {
 /** Simulated PLC. No HTTP, no domain logic. */
 export class SimulatedController {
   private readonly junctions = new Map<string, Entry>();
+  private readonly handles = new Set<unknown>();
+  private disposed = false;
 
   constructor(private readonly deps: { clock: Clock; onReply: (junctionId: string, reply: ControllerReply) => void }) {}
 
@@ -62,6 +64,7 @@ export class SimulatedController {
   }
 
   send(junctionId: string, commandId: string, state: SignalState): void {
+    if (this.disposed) return;
     const e = this.entry(junctionId);
     e.plant = state;
     const { behavior, delayMs, override } = e;
@@ -71,6 +74,17 @@ export class SimulatedController {
     } else if (behavior === 'ALWAYS_NACK') {
       reply = { commandId, result: 'NACK' };
     } else return; // MANUAL_ACK and OFFLINE stay silent
-    this.deps.clock.setTimeout(() => this.deps.onReply(junctionId, reply), delayMs);
+    const h = this.deps.clock.setTimeout(() => {
+      this.handles.delete(h);
+      if (!this.disposed) this.deps.onReply(junctionId, reply);
+    }, delayMs);
+    this.handles.add(h);
+  }
+
+  /** Cancel every pending reply; later sends are no-ops. */
+  dispose(): void {
+    this.disposed = true;
+    for (const h of this.handles) this.deps.clock.clearTimeout(h);
+    this.handles.clear();
   }
 }

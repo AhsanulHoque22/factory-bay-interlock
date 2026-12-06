@@ -80,4 +80,24 @@ describe('SimulatedController', () => {
     expect(replies.map((r) => r[0])).toEqual(['A']);
     expect(c.plantState('B')).toBe('EW_GREEN');
   });
+
+  it('dispose cancels pending reply timers and later sends are no-ops', async () => {
+    const { clock, replies, c } = setup();
+    c.send('A', 'x1', 'NS_GREEN');
+    expect(clock.pendingTimers()).toBe(1);
+    c.dispose();
+    expect(clock.pendingTimers()).toBe(0);
+    c.send('A', 'x2', 'NS_GREEN');
+    expect(clock.pendingTimers()).toBe(0);
+    await clock.advance(10_000);
+    expect(replies).toEqual([]);
+  });
+
+  it('a delivered reply forgets its timer handle (no growth)', async () => {
+    const { clock, c } = setup();
+    for (let i = 0; i < 5; i++) c.send('A', `x${i}`, 'NS_GREEN');
+    await clock.advance(1000);
+    c.dispose();
+    expect(clock.pendingTimers()).toBe(0);
+  });
 });

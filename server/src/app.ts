@@ -1,6 +1,6 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import type Database from 'better-sqlite3';
-import { AppError, Coordinator } from './application/coordinator';
+import { AppError, Coordinator, type MaintenanceConfig } from './application/coordinator';
 import type { Clock } from './infrastructure/clock';
 import { SimulatedController } from './infrastructure/controller';
 import { Store } from './infrastructure/store';
@@ -10,6 +10,8 @@ export interface AppDeps {
   clock: Clock;
   db: Database.Database;
   logger?: boolean;
+  maintenance?: Partial<MaintenanceConfig>;
+  yieldInLock?: (junctionId: string) => Promise<void>;
 }
 export interface BuiltApp {
   app: FastifyInstance;
@@ -31,6 +33,8 @@ export async function buildApp(deps: AppDeps): Promise<BuiltApp> {
   });
   const coordinator: Coordinator = new Coordinator({
     store, clock: deps.clock, controller,
+    ...(deps.maintenance ? { maintenance: deps.maintenance } : {}),
+    ...(deps.yieldInLock ? { yieldInLock: deps.yieldInLock } : {}),
     onError: (msg, err) => app.log.error({ err }, msg),
   });
 

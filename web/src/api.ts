@@ -124,7 +124,7 @@ export interface AckBody {
 }
 export interface AckResponse {
   applied: boolean;
-  outcome: 'ACK_APPLIED' | 'ACK_IGNORED_UNKNOWN_COMMAND' | 'ACK_IGNORED_STALE';
+  outcome: 'ACK_APPLIED' | 'ACK_IGNORED_UNKNOWN_COMMAND' | 'ACK_IGNORED_STALE' | 'DELIVERY_SCHEDULED';
 }
 
 /** status 0 means the request never reached the server. */

@@ -1,4 +1,4 @@
-import type { Direction, OutcomeCode, TelemetryEvent, VehicleRecord } from './types';
+import { copyVehicles, type Direction, OutcomeCode, TelemetryEvent, VehicleRecord } from './types';
 
 export interface TelemetryAudit {
   eventType:
@@ -37,12 +37,16 @@ export function applyTelemetry(
   e: TelemetryEvent,
   nowMs: number,
 ): TelemetryResult {
-  const rec = vehicles[e.vehicleId];
+  const rec = Object.hasOwn(vehicles, e.vehicleId) ? vehicles[e.vehicleId] : undefined;
   const isArrive = e.type === 'VEHICLE_ARRIVED';
-  const put = (r: VehicleRecord) => ({ ...vehicles, [e.vehicleId]: r });
+  const put = (r: VehicleRecord) => {
+    const m = copyVehicles(vehicles);
+    m[e.vehicleId] = r;
+    return m;
+  };
 
   if (isArrive && !e.direction) {
-    return { vehicles: { ...vehicles }, outcome: 'INVALID', audit: null, changed: false };
+    return { vehicles: copyVehicles(vehicles), outcome: 'INVALID', audit: null, changed: false };
   }
 
   if (!rec) {
@@ -81,7 +85,7 @@ export function applyTelemetry(
   const stale = e.sequenceNo < rec.lastSeq || (e.sequenceNo === rec.lastSeq && !clearedHitsActive);
   if (stale) {
     return {
-      vehicles: { ...vehicles },
+      vehicles: copyVehicles(vehicles),
       outcome: 'STALE_OUT_OF_ORDER_IGNORED',
       audit: {
         eventType: 'STALE_OUT_OF_ORDER_IGNORED',

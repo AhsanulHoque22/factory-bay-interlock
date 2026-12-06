@@ -44,6 +44,8 @@ describe('Store persistence', () => {
       redSince: { NS: 1111, EW: 2222 },
       allRedSince: null,
       manual: { phase: 'NS', operatorId: 'op1', expiresAt: 99999 },
+      recoveryCause: 'OPERATOR',
+      actualSince: 1650,
       updatedAt: 3000,
       vehicles: {
         v1: { vehicleId: 'v1', direction: 'EAST', vehicleType: 'TRUCK', status: 'ACTIVE', lastSeq: 3, arrivedAt: 1700 },
@@ -72,6 +74,81 @@ describe('Store persistence', () => {
     s.saveJunction(makeJunction('A', { vehicles: { b: { ...v('b'), lastSeq: 2 } } }));
     expect(Object.keys(s.loadJunction('A')!.vehicles)).toEqual(['b']);
     expect(s.loadJunction('A')!.vehicles.b!.lastSeq).toBe(2);
+  });
+});
+
+describe('db migration', () => {
+  it('adds recovery_cause and actual_since to a pre-existing junctions table', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bay-'));
+    dirs.push(dir);
+    const path = join(dir, 'old.db');
+    const raw = new Database(path);
+    raw.exec(`CREATE TABLE junctions (id TEXT PRIMARY KEY, name TEXT NOT NULL, mode TEXT NOT NULL, degraded_reason TEXT,
+      controller_status TEXT NOT NULL, desired_state TEXT NOT NULL, actual_state TEXT NOT NULL, target_phase TEXT,
+      epoch INTEGER NOT NULL, cmd_seq INTEGER NOT NULL, pending_json TEXT, state_since INTEGER NOT NULL,
+      green_started_at INTEGER, red_since_ns INTEGER NOT NULL, red_since_ew INTEGER NOT NULL, all_red_since INTEGER,
+      manual_json TEXT, updated_at INTEGER NOT NULL);
+      INSERT INTO junctions VALUES ('A','A','AUTOMATIC',NULL,'ONLINE','ALL_RED','ALL_RED',NULL,0,0,NULL,1,NULL,1,1,1,NULL,1);`);
+    raw.close();
+    const db = openDb(path);
+    const cols = (db.prepare('PRAGMA table_info(junctions)').all() as Array<{ name: string }>).map((c) => c.name);
+    expect(cols).toEqual(expect.arrayContaining(['recovery_cause', 'actual_since']));
+    const s = new Store(db).loadJunction('A')!;
+    expect(s.recoveryCause ?? null).toBeNull();
+    expect(s.actualSince).toBeUndefined();
+    db.close();
+  });
+});
+
+describe('Store incremental persistence', () => {
+  const v = (id: string, over = {}) => ({ vehicleId: id, direction: 'EAST' as const, vehicleType: 'TRUCK' as const, status: 'ACTIVE' as const, lastSeq: 1, arrivedAt: 1, ...over });
+
+  it('with the previous state, writes only vehicle rows whose record changed', () => {
+    const db = openDb(':memory:');
+    const s = new Store(db);
+    const prev = makeJunction('A', { updatedAt: 100, vehicles: { a: v('a'), b: v('b') } });
+    s.saveJunction(prev);
+    const next = makeJunction('A', { updatedAt: 200, vehicles: Object.assign(Object.create(null), prev.vehicles, { b: v('b', { lastSeq: 2 }), c: v('c') }) });
+    s.saveJunction(next, prev);
+    const rows = db.prepare('SELECT vehicle_id, updated_at, last_seq FROM junction_vehicles ORDER BY vehicle_id').all();
+    expect(rows).toEqual([
+      { vehicle_id: 'a', updated_at: 100, last_seq: 1 },
+      { vehicle_id: 'b', updated_at: 200, last_seq: 2 },
+      { vehicle_id: 'c', updated_at: 200, last_seq: 1 },
+    ]);
+    const gone = makeJunction('A', { updatedAt: 300, vehicles: Object.assign(Object.create(null), { a: next.vehicles.a }) });
+    s.saveJunction(gone, next);
+    expect(Object.keys(s.loadJunction('A')!.vehicles)).toEqual(['a']);
+  });
+
+  it('listJunctions hydrates every junction with one vehicle query', () => {
+    const db = openDb(':memory:');
+    const s = new Store(db);
+    for (const id of ['A', 'B', 'C']) s.saveJunction(makeJunction(id, { vehicles: { [id]: v(id) } }));
+    let vehicleQueries = 0;
+    const orig = db.prepare.bind(db);
+    (db as any).prepare = (sql: string) => {
+      if (/FROM junction_vehicles/i.test(sql)) vehicleQueries++;
+      return orig(sql);
+    };
+    const all = s.listJunctions();
+    expect(vehicleQueries).toBe(1);
+    expect(all.map((j) => Object.keys(j.vehicles))).toEqual([['A'], ['B'], ['C']]);
+  });
+
+  it('purgeCleared deletes only old CLEARED rows; pruneEvents deletes old event ids', () => {
+    const db = openDb(':memory:');
+    const s = new Store(db);
+    s.saveJunction(makeJunction('A', { updatedAt: 100, vehicles: { old: v('old', { status: 'CLEARED' }), act: v('act') } }));
+    s.saveJunction(makeJunction('A', { updatedAt: 900, vehicles: { old: v('old', { status: 'CLEARED' }), act: v('act'), fresh: v('fresh', { status: 'CLEARED' }) } }), makeJunction('A', { vehicles: { old: v('old', { status: 'CLEARED' }), act: v('act') } }));
+    expect(s.purgeCleared('A', 500)).toBe(0); // 'old' was rewritten at 900 (different object), so it is not older than 500
+    expect(s.purgeCleared('A', 1000)).toBe(2);
+    expect(Object.keys(s.loadJunction('A')!.vehicles)).toEqual(['act']);
+    s.recordEvent('e-old', 'A', 'h', 10);
+    s.recordEvent('e-new', 'A', 'h', 900);
+    expect(s.pruneEvents(500)).toBe(1);
+    expect(s.recordEvent('e-old', 'A', 'h', 1000)).toBe('NEW');
+    expect(s.recordEvent('e-new', 'A', 'h', 1000)).toBe('DUPLICATE_SAME');
   });
 });
 
@@ -174,7 +251,6 @@ describe('queryAudit', () => {
       );
     }
     s.appendAudit(audit('B'));
-    expect(s.maxAuditId()).toBe(11);
 
     const all = s.queryAudit('A', {});
     expect(all.items).toHaveLength(10);

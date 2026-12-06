@@ -66,7 +66,11 @@ export class Simulator {
   private gen = 0;
   private seqNo: Record<string, number> = {};
 
-  constructor(opts: { state?: JunctionState; startMs?: number; behavior?: ControllerBehavior; config?: Config } = {}) {
+  /** Timers fire this many ms before they are due (real setTimeout can fire early). */
+  private readonly earlyMs: number;
+
+  constructor(opts: { state?: JunctionState; startMs?: number; behavior?: ControllerBehavior; config?: Config; earlyMs?: number } = {}) {
+    this.earlyMs = opts.earlyMs ?? 0;
     this.now = opts.startMs ?? 1_000_000;
     this.cfg = opts.config ?? DEFAULT_CONFIG;
     this.state = opts.state ?? createJunctionState('A', 'Junction A', this.now);
@@ -91,7 +95,7 @@ export class Simulator {
       } else if (e.kind === 'CANCEL_TIMERS') {
         this.gen += 1;
       } else if (e.kind === 'SCHEDULE') {
-        this.push(this.now + e.afterMs, { kind: 'TIMER', timer: e.timer, epoch: e.epoch });
+        this.push(this.now + (e.afterMs > 0 ? Math.max(1, e.afterMs - this.earlyMs) : 0), { kind: 'TIMER', timer: e.timer, epoch: e.epoch });
       } else if (e.kind === 'SEND') {
         this.sent.push({ at: this.now, commandId: e.commandId, state: e.state, purpose: e.purpose });
         const b = this.behavior;

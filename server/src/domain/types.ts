@@ -50,6 +50,7 @@ export interface Config {
   MANUAL_TTL_DEFAULT_MS: number; // 120_000
   MANUAL_TTL_MAX_MS: number; // 300_000
   FAILSAFE_RETRY_MS: number; // 3_000 fixed retry of ALL_RED while DEGRADED
+  MAX_EMERGENCY_MS: number; // 120_000: an ACTIVE emergency older than this stops counting (a lost CLEARED must not hold a side)
 }
 
 export const DEFAULT_CONFIG: Config = {
@@ -65,6 +66,7 @@ export const DEFAULT_CONFIG: Config = {
   MANUAL_TTL_DEFAULT_MS: 120_000,
   MANUAL_TTL_MAX_MS: 300_000,
   FAILSAFE_RETRY_MS: 3_000,
+  MAX_EMERGENCY_MS: 120_000,
 };
 
 export interface VehicleRecord {
@@ -126,6 +128,13 @@ export interface JunctionState {
   vehicles: Record<string, VehicleRecord>;
   updatedAt: number;
 }
+
+/**
+ * Vehicle ids come from the network ('__proto__', 'constructor'...), so the map has no prototype.
+ * Copy it ONLY with copyVehicles (a spread yields a normal-prototype object). Look up with Object.hasOwn.
+ */
+export const newVehicleMap = (): Record<string, VehicleRecord> => Object.create(null) as Record<string, VehicleRecord>;
+export const copyVehicles = (v: Readonly<Record<string, VehicleRecord>>): Record<string, VehicleRecord> => Object.assign(newVehicleMap(), v);
 
 export interface TelemetryEvent {
   eventId: string;
@@ -215,5 +224,6 @@ export type ApplyFn = (
  * - 2026-12-06 initial contract
  * - 2026-12-06 engine: added optional JunctionState.recoveryCause ('BOOT' | 'OPERATOR' | null). Persist it
  *   with the state. Used only to choose the CRASH_RECOVERY_COMPLETE audit row.
+ * - 2026-12-07 hardening: Config.MAX_EMERGENCY_MS; newVehicleMap/copyVehicles (vehicles map has no prototype).
  * - 2026-12-06 engine: added optional JunctionState.actualSince (number). Persist it with the state. Guards against an early YELLOW_DONE.
  */

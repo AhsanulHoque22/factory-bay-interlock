@@ -5,7 +5,7 @@ import { SystemClock } from './infrastructure/clock';
 import { openDb } from './infrastructure/db';
 
 const PORT = Number(process.env.PORT ?? 3000);
-const HOST = process.env.HOST ?? '0.0.0.0';
+const HOST = process.env.HOST ?? '127.0.0.1';
 const DB_PATH = process.env.DB_PATH ?? './data/bay.db';
 
 mkdirSync(dirname(DB_PATH), { recursive: true });

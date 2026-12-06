@@ -38,13 +38,14 @@ export function maxWaitMs(state: JunctionState, phase: Phase, nowMs: number): nu
   return m;
 }
 
-/** score(P) = sum(W_COUNT + W_TYPE[type] + W_WAIT_PER_SEC * waitSec) + HYSTERESIS if P is the current green. */
+/** score(P) = sum over waiting vehicles of (W_COUNT + W_TYPE[type]) + W_WAIT_PER_SEC * maxWaitSec + HYSTERESIS if P is the current green. */
 export function phaseScore(state: JunctionState, phase: Phase, nowMs: number, cfg: Config, withHysteresis = true): number {
   let s = 0;
   for (const v of scorable(activeIn(state, phase))) {
     const type = v.vehicleType as Exclude<typeof v.vehicleType, 'EMERGENCY'>;
-    s += cfg.W_COUNT + cfg.W_TYPE[type] + cfg.W_WAIT_PER_SEC * (waitMs(state, v, phase, nowMs) / 1000);
+    s += cfg.W_COUNT + cfg.W_TYPE[type];
   }
+  s += cfg.W_WAIT_PER_SEC * (maxWaitMs(state, phase, nowMs) / 1000);
   if (withHysteresis && greenPhaseOf(state) === phase) s += cfg.HYSTERESIS;
   return s;
 }
@@ -127,7 +128,7 @@ export function decideFromGreen(state: JunctionState, nowMs: number, cfg: Config
   const sG = phaseScore(state, g, nowMs, cfg, true);
   if (sO > sG) return { want: o, recheck: null };
   let after = cfg.MAX_RED_WAIT_MS - waitO + 1;
-  const ratePerMs = (cfg.W_WAIT_PER_SEC * demandO.length) / 1000;
+  const ratePerMs = cfg.W_WAIT_PER_SEC / 1000; // only the longest wait scores, so the rate does not scale with the queue
   if (ratePerMs > 0) after = Math.min(after, Math.floor((sG - sO) / ratePerMs) + 1);
   return { want: null, recheck: { timer: 'STARVATION_CHECK', afterMs: Math.max(1, after) } };
 }

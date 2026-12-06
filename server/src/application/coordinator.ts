@@ -20,6 +20,9 @@ import { KeyedMutex } from './keyedMutex';
 import { toSnapshot } from './snapshot';
 import { TimerRegistry } from './timers';
 
+const MAX_PENDING_REPLIES = 100;
+export const MAX_JUNCTIONS = 50;
+
 export class AppError extends Error {
   constructor(
     readonly status: number,
@@ -57,11 +60,26 @@ const SEND_REJECTIONS: Record<string, [number, string]> = {
   REJECTED_CONTROLLER_FAULT: [409, 'CONTROLLER_FAULT'],
 };
 
+/**
+ * Bounded growth. CLEARED vehicle records (tombstones) older than `tombstoneRetentionMs` are deleted and
+ * processed_events older than `eventRetentionMs` are pruned, every `every` runs per coordinator and on boot.
+ * Tradeoff: a sequence replay older than the window for a purged vehicle id would be accepted as new.
+ */
+export interface MaintenanceConfig {
+  tombstoneRetentionMs: number;
+  eventRetentionMs: number;
+  every: number;
+}
+export const DEFAULT_MAINTENANCE: MaintenanceConfig = { tombstoneRetentionMs: 3_600_000, eventRetentionMs: 86_400_000, every: 200 };
+
 export interface CoordinatorDeps {
   store: Store;
   clock: Clock;
   controller: SimulatedController;
   config?: Config;
+  maintenance?: Partial<MaintenanceConfig>;
+  /** Test seam: awaited inside the junction lock between load and commit, to prove the mutex serialises. */
+  yieldInLock?: (junctionId: string) => Promise<void>;
   onError?: (msg: string, err: unknown) => void;
 }
 
@@ -77,11 +95,15 @@ export class Coordinator {
   private readonly cfg: Config;
   private readonly startedAt: number;
   private closed = false;
+  private readonly maint: MaintenanceConfig;
+  private runs = 0;
+  private readonly delayedReplies = new Map<string, number>();
 
   constructor(private readonly deps: CoordinatorDeps) {
     this.timers = new TimerRegistry(deps.clock);
     this.cfg = deps.config ?? DEFAULT_CONFIG;
     this.startedAt = deps.clock.nowMs();
+    this.maint = { ...DEFAULT_MAINTENANCE, ...deps.maintenance };
   }
 
   // ---- reads (synchronous, lock-free: better-sqlite3 is single-threaded) ----
@@ -90,17 +112,17 @@ export class Coordinator {
     return toSnapshot(st, this.deps.clock.nowMs(), this.deps.controller.getBehavior(st.id), this.cfg);
   }
   list() {
-    return this.deps.store.listJunctions().map((s) => this.view(s));
+    return this.deps.store.listJunctions({ activeOnly: true }).map((s) => this.view(s));
   }
   get(id: string) {
-    const st = this.deps.store.loadJunction(id);
+    const st = this.deps.store.loadJunction(id, { activeOnly: true });
     if (!st) throw notFound(id);
     return this.view(st);
   }
   health() {
     return {
       status: 'ok' as const,
-      junctions: this.deps.store.listJunctions().length,
+      junctions: this.deps.store.junctionIds().length,
       uptimeSec: Math.max(0, Math.floor((this.deps.clock.nowMs() - this.startedAt) / 1000)),
     };
   }
@@ -109,8 +131,9 @@ export class Coordinator {
 
   /** BOOT every persisted junction exactly once. Timers are never restored. */
   async boot(): Promise<void> {
-    for (const st of this.deps.store.listJunctions()) {
-      await this.run(st.id, (s, now) => {
+    this.maintain(this.deps.store.junctionIds());
+    for (const id of this.deps.store.junctionIds()) {
+      await this.run(id, (s, now) => {
         const r = apply(s, { kind: 'BOOT' }, now, this.cfg);
         return { result: r, value: undefined };
       });
@@ -120,6 +143,8 @@ export class Coordinator {
   shutdown(): void {
     this.closed = true;
     this.timers.cancelEverything();
+    this.deps.controller.dispose();
+    this.delayedReplies.clear();
   }
 
   /**
@@ -132,8 +157,9 @@ export class Coordinator {
   createJunction(id: string | undefined, name: string): Promise<ReturnType<Coordinator['view']>> {
     return this.mutex.runExclusive('__create__', () => {
       const { store, clock, controller } = this.deps;
-      const taken = new Set(store.listJunctions().map((j) => j.id));
+      const taken = new Set(store.junctionIds());
       if (id !== undefined && taken.has(id)) throw new AppError(409, 'JUNCTION_EXISTS', `Junction ${id} already exists`);
+      if (taken.size >= MAX_JUNCTIONS) throw new AppError(409, 'JUNCTION_LIMIT', `At most ${MAX_JUNCTIONS} junctions are supported`);
       const jid = id ?? nextFreeId(taken);
       const now = clock.nowMs();
       const st = createJunctionState(jid, name, now);
@@ -152,10 +178,10 @@ export class Coordinator {
   // ---- inputs ----
 
   async ingestTelemetry(req: TelemetryRequest): Promise<{ status: TelemetryStatus; junction_id: string }> {
-    const id = req.junctionId ?? this.deps.store.listJunctions()[0]?.id;
+    const id = req.junctionId ?? this.deps.store.junctionIds()[0];
     if (!id) throw new AppError(404, 'JUNCTION_NOT_FOUND', 'No junction exists');
     const status = await this.run<TelemetryStatus>(id, (st, now) => {
-      const rec = this.deps.store.recordEvent(req.event.eventId, id, hashPayload(req.payload), now);
+      const rec = this.deps.store.recordEvent(req.event.eventId, id, hashPayload({ ...req.payload, junction_id: id }), now);
       if (rec !== 'NEW') {
         const eventType = rec === 'DUPLICATE_SAME' ? 'DUPLICATE_IGNORED' : 'IDEMPOTENCY_MISMATCH';
         return {
@@ -167,7 +193,7 @@ export class Coordinator {
       // Throwing inside the transaction rolls back the processed_events row too.
       if (r.outcome.code === 'INVALID') throw new AppError(400, 'INVALID_PAYLOAD', r.outcome.detail ?? 'Invalid telemetry event');
       return { result: r, value: r.outcome.code as TelemetryStatus };
-    });
+    }, req.event.vehicleId);
     return { status, junction_id: id };
   }
 
@@ -187,6 +213,7 @@ export class Coordinator {
 
   /** Controller reply (from the adapter or POST /api/controller/ack). */
   handleReply(id: string, reply: ControllerReply): Promise<Outcome> {
+    if (this.closed) return Promise.resolve({ code: 'NOOP', detail: 'shutting down' });
     return this.run(id, (st, now) => {
       const r = apply(st, { kind: 'ACK', reply }, now, this.cfg);
       return { result: r, value: r.outcome };
@@ -195,7 +222,16 @@ export class Coordinator {
 
   /** Simulated delayed reply. Delivery goes through the same exclusive path. */
   deliverReplyLater(id: string, reply: ControllerReply, delayMs: number): void {
-    this.timers.arm(`${id}#replies`, delayMs, () => void this.handleReply(id, reply).catch((e) => this.fail('delayed reply failed', e)));
+    if (this.closed) return;
+    const n = this.delayedReplies.get(id) ?? 0;
+    if (n >= MAX_PENDING_REPLIES) throw new AppError(429, 'TOO_MANY_PENDING', `More than ${MAX_PENDING_REPLIES} delayed replies are pending for junction ${id}`);
+    this.delayedReplies.set(id, n + 1);
+    this.timers.arm(`${id}#replies`, delayMs, () => {
+      const left = (this.delayedReplies.get(id) ?? 1) - 1;
+      if (left <= 0) this.delayedReplies.delete(id);
+      else this.delayedReplies.set(id, left);
+      void this.handleReply(id, reply).catch((e) => this.fail('delayed reply failed', e));
+    });
   }
 
   private onTimer(id: string, input: Extract<EngineInput, { kind: 'TIMER' }>): void {
@@ -208,16 +244,20 @@ export class Coordinator {
 
   // ---- machinery ----
 
-  private async run<T>(id: string, fn: (st: JunctionState, now: number) => Step<T>): Promise<T> {
-    const { value, sends } = await this.mutex.runExclusive(id, () => {
+  /** `vehicleId`: the one vehicle whose record (even CLEARED) the step reads. All other tombstones stay in the database. */
+  private async run<T>(id: string, fn: (st: JunctionState, now: number) => Step<T>, vehicleId?: string): Promise<T> {
+    if (this.closed) throw new AppError(503, 'SHUTTING_DOWN', 'Server is shutting down');
+    return this.mutex.runExclusive(id, async () => {
       const { store, clock } = this.deps;
-      const st = store.loadJunction(id);
+      if (++this.runs % this.maint.every === 0) this.maintain([id]);
+      const st = store.loadJunction(id, { activeOnly: true, ...(vehicleId !== undefined ? { vehicleId } : {}) });
       if (!st) throw notFound(id);
+      if (this.deps.yieldInLock) await this.deps.yieldInLock(id);
       const now = clock.nowMs();
       const step = store.transaction(() => {
         const s = fn(st, now);
         const post = s.result?.state ?? st;
-        if (s.result && s.result.state !== st) store.saveJunction(s.result.state);
+        if (s.result && s.result.state !== st) store.saveJunction(s.result.state, st);
         const rows = [
           ...(s.result?.effects.filter((e): e is Extract<Effect, { kind: 'AUDIT' }> => e.kind === 'AUDIT') ?? []),
           ...(s.audits ?? []),
@@ -230,11 +270,27 @@ export class Coordinator {
         }
         return s;
       });
-      return { value: step.value, sends: step.result ? this.arm(id, step.result.effects) : [] };
+      // Persist-then-send, still inside the lock so send order equals commit order. The controller's
+      // reply is asynchronous, so the lock is never held across the controller's latency.
+      const sends = step.result ? this.arm(id, step.result.effects) : [];
+      if (!this.closed) {
+        for (const e of sends) {
+          try {
+            this.deps.controller.send(id, e.commandId, e.state);
+          } catch (err) {
+            this.fail('controller send failed', err);
+            const post = step.result!.state;
+            store.transaction(() =>
+              store.appendAudit({
+                junctionId: id, eventType: 'COMMAND_SEND_FAILED', direction: null, mode: post.mode, desiredState: post.desired,
+                actualState: post.actual, details: { commandId: e.commandId, state: e.state, error: String((err as Error)?.message ?? err) }, createdAt: clock.nowMs(),
+              }),
+            );
+          }
+        }
+      }
+      return step.value;
     });
-    // Outside the lock and the transaction: persist-then-send.
-    if (!this.closed) for (const s of sends) this.deps.controller.send(id, s.commandId, s.state);
-    return value;
   }
 
   /** Post-commit effects in list order. Returns the SENDs for the caller to perform outside the lock. */
@@ -243,10 +299,20 @@ export class Coordinator {
     for (const e of effects) {
       if (e.kind === 'CANCEL_TIMERS') this.timers.cancelAll(id);
       else if (e.kind === 'SCHEDULE') {
-        this.timers.arm(id, e.afterMs, () => this.onTimer(id, { kind: 'TIMER', timer: e.timer, epoch: e.epoch }));
+        const dedupe = e.timer === 'MIN_GREEN_EXPIRED' || e.timer === 'STARVATION_CHECK' ? `${e.timer}:${e.epoch}` : undefined;
+        this.timers.arm(id, e.afterMs, () => this.onTimer(id, { kind: 'TIMER', timer: e.timer, epoch: e.epoch }), dedupe);
       } else if (e.kind === 'SEND') sends.push(e);
     }
     return sends;
+  }
+
+  /** Opportunistic cleanup, see MaintenanceConfig. Cheap: two indexed DELETEs. */
+  private maintain(ids: string[]): void {
+    const now = this.deps.clock.nowMs();
+    this.deps.store.transaction(() => {
+      for (const id of ids) this.deps.store.purgeCleared(id, now - this.maint.tombstoneRetentionMs);
+      this.deps.store.pruneEvents(now - this.maint.eventRetentionMs);
+    });
   }
 
   private fail(msg: string, err: unknown): void {
