@@ -66,6 +66,11 @@ export function EmptyState({ onCreated }: { onCreated: (s: Snapshot) => void }) 
   const [error, setError] = useState<string | null>(null);
   return (
     <section className="panel empty" aria-labelledby="empty-h">
+      <svg className="empty-art" viewBox="0 0 120 300" aria-hidden="true" focusable="false">
+        <rect x="8" y="4" width="104" height="292" rx="10" fill="#17181a" />
+        <circle cx="60" cy="56" r="34" fill="#ff3b30" /><circle cx="60" cy="150" r="34" fill="#3a3c3f" /><circle cx="60" cy="244" r="34" fill="#3a3c3f" />
+        <rect x="52" y="296" width="16" height="4" fill="#17181a" />
+      </svg>
       <h2 id="empty-h">No junctions yet</h2>
       <p className="empty-lede">Create a junction to start monitoring and controlling it. New junctions start safely in ALL_RED, AUTOMATIC.</p>
       <ActionButton variant="primary" onAction={async () => {
