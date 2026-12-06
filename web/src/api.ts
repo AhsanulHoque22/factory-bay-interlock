@@ -1,4 +1,7 @@
 // Typed client for the frozen API contract (docs/API_CONTRACT.md).
+import { getToken, reportStatus } from './auth';
+
+const BASE = (import.meta.env.VITE_API_BASE ?? '').replace(/\/+$/, '');
 
 export const DIRECTIONS = ['NORTH', 'SOUTH', 'EAST', 'WEST'] as const;
 export type Direction = (typeof DIRECTIONS)[number];
@@ -29,10 +32,11 @@ export interface ManualLease {
   operatorId: string | null;
   expiresAt: number;
 }
+export type CommandPurpose = 'TRANSITION' | 'FAILSAFE' | 'RECOVERY';
 export interface PendingCommand {
   commandId: string;
   state: SignalState;
-  purpose: string;
+  purpose: CommandPurpose;
 }
 export interface Snapshot {
   id: string;
@@ -155,15 +159,20 @@ export interface RawResponse {
 export async function send(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<RawResponse> {
   let res: Response;
   try {
-    res = await fetch(`/api${path}`, {
+    const token = getToken();
+    res = await fetch(`${BASE}/api${path}`, {
       method,
-      headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+      headers: {
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal,
     });
   } catch (e) {
     throw new ApiError(0, 'NETWORK', e instanceof Error ? e.message : 'Cannot reach the backend');
   }
+  reportStatus(method, res.status);
   const text = await res.text();
   let parsed: unknown = null;
   try {
@@ -193,8 +202,12 @@ function unwrap<T>(r: RawResponse): T {
 
 const enc = encodeURIComponent;
 
-export const listJunctions = async (signal?: AbortSignal) =>
-  unwrap<Snapshot[]>(await send('GET', '/junctions', undefined, signal));
+export const listJunctions = async (signal?: AbortSignal): Promise<Snapshot[]> => {
+  const list = unwrap<Snapshot[]>(await send('GET', '/junctions', undefined, signal));
+  // A proxy or login page can answer 200 with something that is not our JSON.
+  if (!Array.isArray(list)) throw new ApiError(0, 'BAD_RESPONSE', 'The server did not answer with a junction list.');
+  return list;
+};
 export const getJunction = async (id: string, signal?: AbortSignal) =>
   unwrap<Snapshot>(await send('GET', `/junctions/${enc(id)}`, undefined, signal));
 export const createJunction = async (body: { id?: string; name: string }) =>

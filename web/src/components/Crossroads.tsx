@@ -1,5 +1,7 @@
 import { DIRECTIONS, type Direction, type LampColor, type Snapshot } from '../api';
+import { memo } from 'react';
 import { label } from '../format';
+import { countRender } from '../perf';
 
 const COLORS: LampColor[] = ['RED', 'YELLOW', 'GREEN'];
 
@@ -44,7 +46,8 @@ function Approach({ dir, snap }: { dir: Direction; snap: Snapshot }) {
   );
 }
 
-export function Crossroads({ snap }: { snap: Snapshot }) {
+function Cross({ snap }: { snap: Snapshot }) {
+  countRender('Crossroads');
   const diverged = snap.desiredState !== snap.actualState;
   return (
     <div className="cross">
@@ -63,3 +66,14 @@ export function Crossroads({ snap }: { snap: Snapshot }) {
     </div>
   );
 }
+
+const emergencyDirs = (s: Snapshot) => s.activeVehicles.filter((v) => v.vehicleType === 'EMERGENCY').map((v) => v.direction).sort().join();
+
+/** Only lamp-relevant fields decide a re-render; waiting-time ticks elsewhere in the snapshot do not. */
+const sameView = (a: { snap: Snapshot }, b: { snap: Snapshot }) =>
+  a.snap.desiredState === b.snap.desiredState &&
+  a.snap.actualState === b.snap.actualState &&
+  DIRECTIONS.every((d) => a.snap.queues[d] === b.snap.queues[d]) &&
+  emergencyDirs(a.snap) === emergencyDirs(b.snap);
+
+export const Crossroads = memo(Cross, sameView);

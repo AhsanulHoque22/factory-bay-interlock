@@ -11,7 +11,15 @@ const WORDS: Record<string, string> = {
   DELIVERY_SCHEDULED: 'The reply is queued and will be delivered after its delay; check the history for the result.',
   TOO_MANY_PENDING: 'Too many delayed replies are already queued for this junction. Wait for some to be delivered.',
   JUNCTION_LIMIT: 'The server holds at most 50 junctions.',
-  NETWORK: 'The backend could not be reached.',
+  NETWORK: 'The backend could not be reached. Nothing was changed.',
+  BAD_RESPONSE: 'The server answered, but not with the expected data. Check that the console points at the Bay Interlock API.',
+  UNAUTHORIZED: 'The API needs a token. Enter one under API token.',
+  FORBIDDEN: 'Your token is read-only or lacks operator rights, so changes are refused. Controls that change the junction are now disabled.',
+  HTTP_401: 'The API needs a token. Enter one under API token.',
+  HTTP_403: 'Your token is not allowed to do that.',
+  HTTP_502: 'The web server could not reach the API behind it. The request was not processed.',
+  HTTP_503: 'The API is shutting down or restarting. The request was not processed.',
+  SHUTTING_DOWN: 'The API is shutting down or restarting. The request was not processed.',
   ENQUEUED: 'Vehicle added to the queue.',
   DEQUEUED: 'Vehicle removed from the queue.',
   DUPLICATE_IGNORED: 'Normal: this event id was already processed, so it was safely ignored.',
@@ -20,3 +28,13 @@ const WORDS: Record<string, string> = {
 };
 
 export const explain = (code: string): string | undefined => WORDS[code] ?? (code.startsWith('ACCEPTED') ? 'Command accepted.' : undefined);
+
+/** Why a junction is DEGRADED, in plain words, with what the operator can do about it. */
+const REASONS: Record<string, string> = {
+  NACK: 'The controller refused a lamp command, so the junction fell back to all red.',
+  OFFLINE: 'The controller stopped answering, so the junction fell back to all red.',
+  ACK_TIMEOUT: 'The controller did not confirm a lamp command within 3 seconds, so the junction fell back to all red.',
+  DIVERGENCE: 'The lamps the controller reports differ from the lamps that were commanded, so the junction fell back to all red.',
+  RECOVERY: 'The junction restarted and is proving the controller is healthy before it resumes.',
+};
+export const explainReason = (reason: string): string => REASONS[reason] ?? 'The junction is in a safe fallback after a fault.';

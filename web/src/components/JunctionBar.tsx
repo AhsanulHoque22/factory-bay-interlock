@@ -1,5 +1,6 @@
 import { type FormEvent, useState } from 'react';
 import { type Snapshot, createJunction, toApiError } from '../api';
+import { useAuth } from '../auth';
 import { ActionButton } from './ActionButton';
 
 interface Props {
@@ -16,6 +17,7 @@ function CreateForm({ onCreated, onCancel }: { onCreated: (s: Snapshot) => void;
   const [id, setId] = useState('');
   const [errors, setErrors] = useState<{ name?: string; id?: string; form?: string }>({});
   const [busy, setBusy] = useState(false);
+  const { readOnly } = useAuth();
 
   const submit = async (ev: FormEvent) => {
     ev.preventDefault();
@@ -50,7 +52,7 @@ function CreateForm({ onCreated, onCancel }: { onCreated: (s: Snapshot) => void;
         <span id="id-err" className="field-err">{errors.id}</span>
       </label>
       <div className="row">
-        <button type="submit" className="btn btn-primary" disabled={busy} aria-busy={busy}>Create junction</button>
+        <button type="submit" className="btn btn-primary" disabled={busy || readOnly} aria-busy={busy} title={readOnly ? 'Your token cannot change anything (403)' : undefined}>Create junction</button>
         {onCancel && <button type="button" className="btn btn-ghost" onClick={onCancel}>Cancel</button>}
       </div>
       {errors.form && <p role="alert" className="err-text">{errors.form}</p>}

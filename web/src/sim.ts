@@ -38,3 +38,9 @@ export function clearedEvent(junctionId: string, vehicleId: string, vehicleType:
     junction_id: junctionId,
   };
 }
+
+/** The same event again, byte for byte: the server must answer DUPLICATE_IGNORED. */
+export const duplicateOf = (e: TelemetryEvent): TelemetryEvent => ({ ...e });
+
+/** A fresh event id for a vehicle the server has already seen, with an older sequence number: STALE_OUT_OF_ORDER_IGNORED. */
+export const staleOf = (e: TelemetryEvent): TelemetryEvent => ({ ...e, event_id: newEventId(), sequence_no: 0, timestamp: new Date().toISOString() });

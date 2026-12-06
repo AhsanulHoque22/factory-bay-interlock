@@ -1,11 +1,33 @@
+import type { RefObject } from 'react';
 import type { ApiError } from '../api';
 import { explain } from '../explain';
+import { ago } from '../format';
+import { useNow } from '../usePolling';
 
-export function OutageBanner({ error }: { error: ApiError }) {
+interface OutageProps {
+  error: ApiError;
+  failures: number;
+  retryAt: number;
+  lastOkAt: RefObject<number>;
+  onRetry: () => void;
+}
+
+/** Shown while the backend is down. The static sentence is the alert; the ticking countdown is hidden from screen readers. */
+export function OutageBanner({ error, failures, retryAt, lastOkAt, onRetry }: OutageProps) {
+  const now = useNow(1000);
+  const wait = Math.max(0, Math.ceil((retryAt - now) / 1000));
+  const last = lastOkAt.current;
   return (
-    <div className="outage" role="alert">
-      <strong>Backend unreachable.</strong>{' '}
-      {error.status === 0 ? 'The console cannot connect to the API.' : `The API answered ${error.status} ${error.code}.`} Showing the last known data and retrying every second. This banner clears itself on recovery.
+    <div className="outage">
+      <p role="alert">
+        <strong>Backend unreachable.</strong>{' '}
+        {error.status === 0 ? 'The console cannot connect to the API.' : `The API answered ${error.status} ${error.code}.`} {explain(error.code)}{' '}
+        {last > 0 ? 'The screen shows the last known data and may be out of date. Do not rely on it for lamp state.' : 'Nothing has loaded yet.'}
+      </p>
+      <p className="outage-retry" aria-hidden="true">
+        Attempt {failures} failed{last > 0 ? `, last good data ${ago(now, last)}` : ''}. {wait > 0 ? `Retrying in ${wait} s.` : 'Retrying now.'}
+      </p>
+      <button type="button" className="btn btn-light" onClick={onRetry}>Retry now</button>
     </div>
   );
 }
