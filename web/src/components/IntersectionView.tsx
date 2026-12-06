@@ -1,5 +1,5 @@
 import type { RefObject } from 'react';
-import { DIRECTIONS, type ActiveVehicle, type Phase, type Snapshot } from '../api';
+import { DIRECTIONS, type Phase, type Snapshot } from '../api';
 import { AXIS_NAME } from '../explain';
 import { countdown, label, score } from '../format';
 import { useNow } from '../usePolling';
@@ -7,15 +7,17 @@ import { Crossroads } from './Crossroads';
 import { ControllerChip, ModePill } from './ModePill';
 import { Transition } from './Transition';
 import { Section } from './ui';
+import { MoreBar, useLimited } from './LimitedList';
+import { orderVehicles } from '../list';
 
 function Lease({ snap, skew }: { snap: Snapshot; skew: RefObject<number> }) {
   const now = useNow(250);
   if (!snap.manual) return <>None. An operator can take manual green in section 4.</>;
   const left = snap.manual.expiresAt - (now + skew.current);
   return (
-    <>
+    <span>
       <strong>{countdown(left)}</strong> left. {AXIS_NAME[snap.manual.phase]} is held by <code>{snap.manual.operatorId ?? 'anonymous operator'}</code>.
-    </>
+    </span>
   );
 }
 
@@ -46,7 +48,7 @@ export function LiveJunction({ snap, skew }: { snap: Snapshot; skew: RefObject<n
         <div>
           <dt>Simulated controller</dt>
           <dd>
-            <code>{snap.controller.behavior}</code>, reply delay {snap.controller.delayMs} ms
+            <span><code>{snap.controller.behavior}</code>, reply delay {snap.controller.delayMs} ms</span>
             <span className="hint">The fake hardware that answers lamp commands. Break it in section 5.</span>
           </dd>
         </div>
@@ -77,10 +79,8 @@ function Scores({ snap }: { snap: Snapshot }) {
   );
 }
 
-const byPriority = (a: ActiveVehicle, b: ActiveVehicle) => Number(b.vehicleType === 'EMERGENCY') - Number(a.vehicleType === 'EMERGENCY') || b.waitSec - a.waitSec;
-
 export function Waiting({ snap }: { snap: Snapshot }) {
-  const vehicles = snap.activeVehicles.slice().sort(byPriority);
+  const lim = useLimited(orderVehicles(snap.activeVehicles));
   return (
     <Section n={2} id="waiting" title="What is waiting" desc="Vehicles that have arrived and not yet cleared. These queues decide which side gets green.">
       <ul className="chips">
@@ -102,15 +102,16 @@ export function Waiting({ snap }: { snap: Snapshot }) {
         <Scores snap={snap} />
         <div>
           <h3>Waiting vehicles</h3>
-          {vehicles.length === 0 ? <p className="muted">No vehicles are waiting. Add some in section 3.</p> : (
-            <div className="table-wrap scroll-sm">
+          {lim.total === 0 ? <p className="muted">No vehicles are waiting. Add some in section 3.</p> : (
+            <>
+            <div className="table-wrap" id="waiting-table">
               <table>
                 <caption className="sr-only">Waiting vehicles, emergencies first</caption>
                 <thead>
                   <tr><th scope="col">Vehicle</th><th scope="col">Type</th><th scope="col">From</th><th scope="col" className="num">Wait</th></tr>
                 </thead>
                 <tbody>
-                  {vehicles.map((v) => (
+                  {lim.shown.map((v) => (
                     <tr key={v.vehicleId}>
                       <td><code>{v.vehicleId}</code></td>
                       <td>{v.vehicleType === 'EMERGENCY' ? <span className="tag tag-err">Emergency</span> : label(v.vehicleType)}</td>
@@ -121,6 +122,8 @@ export function Waiting({ snap }: { snap: Snapshot }) {
                 </tbody>
               </table>
             </div>
+            <MoreBar lim={lim} controls="waiting-table" />
+            </>
           )}
         </div>
       </div>

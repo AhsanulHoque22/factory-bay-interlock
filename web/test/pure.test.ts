@@ -186,3 +186,148 @@ test('evals: summary counts info cards out of the total', () => {
   const s = summarize([{ status: 'PASS', ms: 5 }, { status: 'FAIL', ms: 7 }, { status: 'INFO', ms: 0 }, { status: 'NEEDS_TOKEN', ms: 1 }]);
   assert.deepEqual(s, { passed: 1, failed: 1, skipped: 0, needsToken: 1, scored: 3, totalMs: 13 });
 });
+
+// ---- automatic departures: vehicles leave only when their REAL (actual) light is green ----
+import { pickDepartures } from '../src/sim';
+import type { Snapshot } from '../src/api';
+
+const mkSnap = (actual: Record<string, string>, vehicles: Array<[string, string, string, number]>): Snapshot =>
+  ({
+    id: 'A', mode: 'AUTOMATIC', pendingCommand: null, actualSignals: { NORTH: 'RED', SOUTH: 'RED', EAST: 'RED', WEST: 'RED', ...actual },
+    desiredSignals: { NORTH: 'RED', SOUTH: 'RED', EAST: 'RED', WEST: 'RED', ...actual },
+    activeVehicles: vehicles.map(([vehicleId, direction, vehicleType, arrivedAt]) => ({ vehicleId, direction, vehicleType, arrivedAt, waitSec: 0 })),
+  }) as unknown as Snapshot;
+
+test('pickDepartures: nobody leaves on red or yellow', () => {
+  const s = mkSnap({ NORTH: 'YELLOW' }, [['a', 'NORTH', 'TRUCK', 1], ['b', 'EAST', 'TRUCK', 2]]);
+  assert.deepEqual(pickDepartures(s, {}, 10_000, 1500, new Set()), []);
+});
+
+test('pickDepartures: one vehicle per green approach, emergencies first, then oldest', () => {
+  const s = mkSnap({ NORTH: 'GREEN', SOUTH: 'GREEN' }, [
+    ['n-old', 'NORTH', 'TRUCK', 1], ['n-em', 'NORTH', 'EMERGENCY', 5], ['s1', 'SOUTH', 'FORKLIFT', 2], ['e1', 'EAST', 'TRUCK', 0],
+  ]);
+  const got = pickDepartures(s, {}, 10_000, 1500, new Set()).map((v) => v.vehicleId).sort();
+  assert.deepEqual(got, ['n-em', 's1']);
+});
+
+test('pickDepartures: respects the headway per approach and skips clears already in flight', () => {
+  const s = mkSnap({ EAST: 'GREEN' }, [['e1', 'EAST', 'TRUCK', 1], ['e2', 'EAST', 'TRUCK', 2]]);
+  assert.deepEqual(pickDepartures(s, { EAST: 9_000 }, 10_000, 1500, new Set()), []); // only 1000 ms since the last one
+  assert.deepEqual(pickDepartures(s, { EAST: 8_000 }, 10_000, 1500, new Set()).map((v) => v.vehicleId), ['e1']);
+  assert.deepEqual(pickDepartures(s, {}, 10_000, 1500, new Set(['e1'])).map((v) => v.vehicleId), ['e2']);
+});
+
+test('pickDepartures: never departs while DEGRADED or when the junction is unknown', () => {
+  const s = { ...mkSnap({ NORTH: 'GREEN' }, [['a', 'NORTH', 'TRUCK', 1]]), mode: 'DEGRADED' } as Snapshot;
+  assert.deepEqual(pickDepartures(s, {}, 10_000, 1500, new Set()), []);
+});
+
+test('pickDepartures: nobody leaves once the server asked for another colour or a command is in flight', () => {
+  const s = mkSnap({ EAST: 'GREEN' }, [['e1', 'EAST', 'TRUCK', 1]]);
+  const asked = { ...s, desiredSignals: { ...s.desiredSignals, EAST: 'YELLOW' } } as Snapshot;
+  assert.deepEqual(pickDepartures(asked, {}, 10_000, 1500, new Set()), []);
+  const pending = { ...s, pendingCommand: { commandId: 'x', state: 'EW_YELLOW', purpose: 'TRANSITION' } } as Snapshot;
+  assert.deepEqual(pickDepartures(pending, {}, 10_000, 1500, new Set()), []);
+});
+
+// ---- long lists ----
+import { orderVehicles, sliceList } from '../src/list';
+import type { ActiveVehicle } from '../src/api';
+
+test('list: emergencies first, then longest wait; slices to ten with a hidden count', () => {
+  const vs = Array.from({ length: 37 }, (_, i): ActiveVehicle => ({ vehicleId: `v${i}`, direction: 'EAST', vehicleType: i === 30 ? 'EMERGENCY' : 'TRUCK', arrivedAt: i, waitSec: i }));
+  const ordered = orderVehicles(vs);
+  assert.equal(ordered[0].vehicleId, 'v30');
+  assert.equal(ordered[1].vehicleId, 'v36');
+  const s = sliceList(ordered, false);
+  assert.deepEqual([s.shown.length, s.hidden, s.total], [10, 27, 37]);
+  const all = sliceList(ordered, true);
+  assert.deepEqual([all.shown.length, all.hidden], [37, 0]);
+  assert.deepEqual(sliceList([1, 2], false).hidden, 0);
+});
+
+// ---- live evaluation matrix ----
+import { auditStats, feedSample, matrixRows, newAcc, newTally, pick, stressRows, tallyCall, tallyIdem } from '../src/metrics';
+
+const snapAt = (o: Partial<Snapshot>, t: number): Snapshot => base({ serverTime: t, ...o });
+
+test('metrics: conflicts, lowest queue and red waits come from samples', () => {
+  let a = newAcc();
+  a = feedSample(a, snapAt({}, 1000));
+  a = feedSample(a, snapAt({ desiredSignals: { NORTH: 'GREEN', SOUTH: 'RED', EAST: 'GREEN', WEST: 'RED' } }, 2000));
+  assert.deepEqual([a.checked, a.violDesired, a.violActual], [2, 1, 0]);
+  assert.equal(a.minQueue, 0);
+  assert.equal(a.maxRed.EAST, 1000); // east has 20 waiting while not green: seen at 1000 and 2000
+  const rows = matrixRows({ acc: a, audit: null, tally: newTally(), elapsedMs: 5000 });
+  assert.equal(rows.find((r) => r.id === 'conflict')?.status, 'FAIL');
+  assert.equal(rows.find((r) => r.id === 'sequence')?.status, 'WAITING');
+  assert.equal(rows.find((r) => r.id === 'idempotency')?.status, 'WAITING');
+});
+
+test('metrics: emergency response is measured to its first green and never twice', () => {
+  const em = (dir: 'EAST'): ActiveVehicle => ({ vehicleId: 'EM1', direction: dir, vehicleType: 'EMERGENCY', arrivedAt: 1000, waitSec: 0 });
+  let a = newAcc();
+  a = feedSample(a, snapAt({ activeVehicles: [em('EAST')] }, 2000));
+  assert.equal(a.emResponses.length, 0);
+  const green = { EAST: 'GREEN', WEST: 'GREEN', NORTH: 'RED', SOUTH: 'RED' } as const;
+  a = feedSample(a, snapAt({ activeVehicles: [em('EAST')], actualSignals: green }, 8500));
+  a = feedSample(a, snapAt({ activeVehicles: [em('EAST')], actualSignals: green }, 9500));
+  assert.deepEqual(a.emResponses, [7500]);
+  assert.equal(matrixRows({ acc: a, audit: null, tally: newTally(), elapsedMs: 0 }).find((r) => r.id === 'emergency')?.status, 'PASS');
+});
+
+test('metrics: an emergency first seen already on green is not timed (it was served before we looked)', () => {
+  const em: ActiveVehicle = { vehicleId: 'EM2', direction: 'EAST', vehicleType: 'EMERGENCY', arrivedAt: 1000, waitSec: 0 };
+  const green = { EAST: 'GREEN', WEST: 'GREEN', NORTH: 'RED', SOUTH: 'RED' } as const;
+  const a = feedSample(newAcc(), snapAt({ activeVehicles: [em], actualSignals: green }, 72_000));
+  assert.deepEqual(a.emResponses, []);
+  assert.equal(matrixRows({ acc: a, audit: null, tally: newTally(), elapsedMs: 0 }).find((r) => r.id === 'emergency')?.status, 'WAITING');
+});
+
+const hr = (id: number, createdAt: number, eventType: string, actualState = 'NS_GREEN', mode = 'AUTOMATIC'): HistoryItem =>
+  ({ id, junctionId: 'A', eventType, direction: null, mode, desiredState: 'ALL_RED', actualState, details: {}, createdAt }) as HistoryItem;
+
+test('metrics: audit rows give throughput, tombstones, degraded recovery and the clearance sequence', () => {
+  const rows = [
+    hr(1, 100, 'VEHICLE_ARRIVED'), hr(2, 200, 'VEHICLE_ARRIVED'), hr(3, 300, 'VEHICLE_CLEARED'), hr(4, 310, 'CLEARED_BEFORE_ARRIVED_TOMBSTONED'),
+    hr(5, 1000, 'STATE_CHANGED', 'EW_YELLOW'), hr(6, 6000, 'STATE_CHANGED', 'ALL_RED'), hr(7, 8000, 'STATE_CHANGED', 'NS_GREEN'),
+    hr(8, 9000, 'DEGRADED_ENTERED', 'ALL_RED', 'DEGRADED'), hr(9, 14000, 'DEGRADED_CLEARED'),
+  ];
+  const a = auditStats(rows, 0);
+  assert.deepEqual([a.arrived, a.served, a.tombstones, a.degradedEntered, a.recoveriesMs], [2, 1, 1, 1, [5000]]);
+  assert.deepEqual(a.clearance.clearances.map((c) => [c.yellowMs, c.allRedMs]), [[5000, 2000]]);
+  assert.equal(auditStats(rows, 5000).arrived, 0);
+  const out = matrixRows({ acc: newAcc(), audit: a, tally: newTally(), elapsedMs: 60_000 });
+  assert.equal(out.find((r) => r.id === 'sequence')?.status, 'PASS');
+  assert.match(out.find((r) => r.id === 'throughput')?.measured ?? '', /2 arrived, 1 served, 1\.0 per minute/);
+  const short = auditStats([hr(1, 0, 'STATE_CHANGED', 'EW_YELLOW'), hr(2, 3000, 'STATE_CHANGED', 'ALL_RED'), hr(3, 5000, 'STATE_CHANGED', 'NS_GREEN')], 0);
+  assert.equal(matrixRows({ acc: newAcc(), audit: short, tally: newTally(), elapsedMs: 0 }).find((r) => r.id === 'sequence')?.status, 'FAIL');
+});
+
+test('metrics: idempotency tally and latency percentiles', () => {
+  let t = newTally();
+  t = tallyIdem(t, 'duplicate', 'DUPLICATE_IGNORED');
+  t = tallyIdem(t, 'stale', 'STALE_OUT_OF_ORDER_IGNORED');
+  const ok = matrixRows({ acc: newAcc(), audit: null, tally: t, elapsedMs: 0 });
+  assert.equal(ok.find((r) => r.id === 'idempotency')?.status, 'PASS');
+  assert.equal(matrixRows({ acc: newAcc(), audit: null, tally: tallyIdem(t, 'duplicate', 'ENQUEUED'), elapsedMs: 0 }).find((r) => r.id === 'idempotency')?.status, 'FAIL');
+  for (let i = 0; i < 10; i++) t = tallyCall(t, 20 + i, 200);
+  assert.equal(matrixRows({ acc: newAcc(), audit: null, tally: t, elapsedMs: 0 }).find((r) => r.id === 'latency')?.status, 'PASS');
+  t = tallyCall(t, 10, 500);
+  assert.equal(matrixRows({ acc: newAcc(), audit: null, tally: t, elapsedMs: 0 }).find((r) => r.id === 'latency')?.status, 'FAIL');
+  assert.equal(tallyCall(newTally(), 5, 0, 3).errors5xx, 1);
+  assert.equal([1, 2, 3, 4].reduce((tt) => tallyCall(tt, 1, 200, 3), newTally()).latencies.length, 3);
+});
+
+test('metrics: stress rows need one first-time outcome per event id and no 5xx', () => {
+  const good = [
+    { name: 'a', status: 200, code: 'ENQUEUED', eventId: 'e1' }, { name: 'b', status: 200, code: 'DUPLICATE_IGNORED', eventId: 'e1' },
+    { name: 'c', status: 409, code: 'EMERGENCY_ACTIVE' },
+  ];
+  assert.deepEqual(stressRows(good).map((r) => r.status), ['PASS', 'PASS']);
+  assert.deepEqual(stressRows([...good, { name: 'd', status: 500, code: 'X' }]).map((r) => r.status), ['FAIL', 'PASS']);
+  assert.equal(stressRows([{ name: 'a', status: 200, code: 'ENQUEUED', eventId: 'e1' }, { name: 'b', status: 200, code: 'ENQUEUED', eventId: 'e1' }])[1].status, 'FAIL');
+  assert.deepEqual(stressRows([]).map((r) => r.status), ['WAITING', 'WAITING']);
+  assert.deepEqual(pick(matrixRows({ acc: newAcc(), audit: null, tally: newTally(), elapsedMs: 0 }), ['conflict', 'nope']).map((r) => r.id), ['conflict']);
+});

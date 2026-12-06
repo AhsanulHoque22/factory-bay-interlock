@@ -156,8 +156,16 @@ export interface RawResponse {
   body: unknown;
 }
 
+/** Observers of every request the console makes (used by the live evaluation matrix). */
+export const callListeners = new Set<(c: { method: string; path: string; status: number; ms: number }) => void>();
+const notify = (method: string, path: string, status: number, started: number) => {
+  const ms = performance.now() - started;
+  callListeners.forEach((l) => l({ method, path, status, ms }));
+};
+
 export async function send(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<RawResponse> {
   let res: Response;
+  const started = performance.now();
   try {
     const token = getToken();
     res = await fetch(`${BASE}/api${path}`, {
@@ -170,8 +178,10 @@ export async function send(method: string, path: string, body?: unknown, signal?
       signal,
     });
   } catch (e) {
+    if (!(e instanceof DOMException && e.name === 'AbortError')) notify(method, path, 0, started);
     throw new ApiError(0, 'NETWORK', e instanceof Error ? e.message : 'Cannot reach the backend');
   }
+  notify(method, path, res.status, started);
   reportStatus(method, res.status);
   const text = await res.text();
   let parsed: unknown = null;

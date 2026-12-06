@@ -8,6 +8,10 @@ import { label } from '../format';
 import { ActionButton } from './ActionButton';
 import type { Act } from './useNotices';
 import { Action, Endpoint, Section } from './ui';
+import { AutoTraffic } from './AutoTraffic';
+import { MoreBar, useLimited } from './LimitedList';
+import { orderVehicles } from '../list';
+import { metricsStore } from '../metricsStore';
 
 const TYPES: VehicleType[] = ['TRUCK', 'FORKLIFT', 'EMPLOYEE_VEHICLE'];
 const BEHAVIORS: { b: ControllerBehavior; means: string }[] = [
@@ -39,7 +43,7 @@ export function ControlPanel({ snap, act }: Props) {
   const junction = snap.id;
   const delayMs = delay === '' ? undefined : Number(delay);
   const delayInvalid = delay !== '' && (!Number.isInteger(delayMs) || (delayMs as number) < 0);
-  const waiting = snap.activeVehicles.slice().sort((a, b) => Number(b.vehicleType === 'EMERGENCY') - Number(a.vehicleType === 'EMERGENCY') || b.waitSec - a.waitSec);
+  const lim = useLimited(orderVehicles(snap.activeVehicles));
 
   return (
     <>
@@ -80,22 +84,28 @@ export function ControlPanel({ snap, act }: Props) {
           <Action hint="Sends the last arrival again with the same event id. The queue must not grow: DUPLICATE_IGNORED." endpoint="POST /api/telemetry/events">
             <ActionButton disabled={!lastEvent} title={lastEvent ? undefined : 'Send a vehicle arrival first'} onAction={act('Duplicate event', async () => {
               if (!lastEvent) return '';
-              return `${lastEvent.vehicle_id}: ${(await postEvent(duplicateOf(lastEvent))).status}`;
+              const st = (await postEvent(duplicateOf(lastEvent))).status;
+              metricsStore.idem('duplicate', st);
+              return `${lastEvent.vehicle_id}: ${st}`;
             })}>Resend last event (duplicate)</ActionButton>
           </Action>
           <Action hint="Sends an older sequence number for that vehicle. Late news must be ignored: STALE_OUT_OF_ORDER_IGNORED." endpoint="POST /api/telemetry/events">
             <ActionButton disabled={!lastEvent} title={lastEvent ? undefined : 'Send a vehicle arrival first'} onAction={act('Stale event', async () => {
               if (!lastEvent) return '';
-              return `${lastEvent.vehicle_id}: ${(await postEvent(staleOf(lastEvent))).status}`;
+              const st = (await postEvent(staleOf(lastEvent))).status;
+              metricsStore.idem('stale', st);
+              return `${lastEvent.vehicle_id}: ${st}`;
             })}>Send stale sequence</ActionButton>
           </Action>
         </div>
 
         <h3>Vehicle cleared</h3>
         <p className="hint">The vehicle has driven through. Pressing Clear removes it from its queue. <Endpoint>POST /api/telemetry/events</Endpoint> (VEHICLE_CLEARED)</p>
-        {waiting.length === 0 ? <p className="muted">No vehicles are waiting.</p> : (
-          <ul className="clear-list">
-            {waiting.map((v) => (
+        <AutoTraffic snap={snap} />
+        {lim.total === 0 ? <p className="muted">No vehicles are waiting.</p> : (
+          <>
+          <ul className="clear-list" id="clear-list">
+            {lim.shown.map((v) => (
               <li key={v.vehicleId} className={v.vehicleType === 'EMERGENCY' ? 'is-em' : undefined}>
                 <code>{v.vehicleId}</code>
                 <span>{v.vehicleType === 'EMERGENCY' ? <span className="tag tag-err">Emergency</span> : label(v.vehicleType)}, from {v.direction}, waiting {v.waitSec} s</span>
@@ -104,6 +114,8 @@ export function ControlPanel({ snap, act }: Props) {
               </li>
             ))}
           </ul>
+          <MoreBar lim={lim} controls="clear-list" />
+          </>
         )}
       </Section>
 
