@@ -12,6 +12,9 @@
     "build:demo": "VITE_MOCK=1 vite build"
   },
   "dependencies": {
+    "@fontsource/barlow": "^5.3.1",
+    "@fontsource/barlow-condensed": "^5.3.1",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

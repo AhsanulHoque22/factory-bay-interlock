@@ -67,7 +67,7 @@ export function EmptyState({ onCreated }: { onCreated: (s: Snapshot) => void }) 
   return (
     <section className="panel empty" aria-labelledby="empty-h">
       <h2 id="empty-h">No junctions yet</h2>
-      <p className="muted">Create a junction to start monitoring and controlling it. New junctions start safely in ALL_RED, AUTOMATIC.</p>
+      <p className="empty-lede">Create a junction to start monitoring and controlling it. New junctions start safely in ALL_RED, AUTOMATIC.</p>
       <ActionButton variant="primary" onAction={async () => {
         try {
           onCreated(await createJunction({ id: 'A', name: 'Junction A' }));

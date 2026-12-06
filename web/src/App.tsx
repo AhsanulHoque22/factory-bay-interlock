@@ -127,6 +127,7 @@ export function App() {
           </div>
         )}
         <div className={`pane-right${outage ? ' is-stale' : ''}`} id="scroll-pane" tabIndex={-1} aria-label="Controls, measurements and history">
+          {junctions && junctions.length === 0 && <EmptyState onCreated={onCreated} />}
           <div className="intro">
             <p className="lede">A traffic-light controller for a factory junction. Vehicles queue on four approaches, the backend decides who gets green and keeps the lights safe, and this page shows it live. The junction on the left stays in view. Read the right side top to bottom.</p>
             <Legend />
@@ -136,7 +137,6 @@ export function App() {
           {!junctions && list.error && !list.error.isOutage && !authFailed && (
             <p role="alert" className="err-text">Could not load junctions: {list.error.code} {list.error.message}</p>
           )}
-          {junctions && junctions.length === 0 && <EmptyState onCreated={onCreated} />}
           {activeId && !snap.data && !loadFailed && !authFailed && !outage && <Skeleton />}
           {activeId && !snap.data && loadFailed && (
             <p role="alert" className="err-text">Could not load {activeId}: {snap.error?.code} {snap.error?.message}</p>
