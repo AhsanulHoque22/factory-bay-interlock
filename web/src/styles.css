@@ -339,3 +339,15 @@ main.split { display: block; }
 @media (prefers-reduced-motion: reduce) { .dot { animation: none; } }
 .demo-info code { word-break: break-all; }
 .check { display: flex; gap: var(--s2); align-items: center; font-size: 0.85rem; }
+
+/* Section headings that carry a one-line description */
+h2 .muted { display: block; margin-top: 2px; font-family: var(--font); font-size: 1rem; font-weight: 400; letter-spacing: 0; text-transform: none; line-height: 1.4; max-width: 75ch; }
+
+@media (max-width: 640px) {
+  .topbar { gap: var(--s2) var(--s3); align-items: flex-start; }
+  .junction-nav { flex: 1 1 100%; justify-content: flex-start; }
+  .token-btn { margin-left: 0; }
+  h1 { font-size: 1.35rem; }
+  .panel.empty { padding: var(--s4) var(--s4) var(--s4) calc(var(--s4) + 24px); }
+  .empty h2 { font-size: 2rem; }
+}

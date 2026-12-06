@@ -371,7 +371,7 @@ export function Demo({ snap, act }: { snap: Snapshot; act: Act }) {
                 <p className="req">Assignment: {d.req}</p>
                 <p className="hint">{d.hint} <span className="muted">({d.time})</span></p>
                 <Badge st={cards[d.id]} now={now} />
-                <ActionButton variant={d.variant ?? 'ghost'} disabled={busy} onAction={runDef(d)}>Run scenario</ActionButton>
+                <ActionButton variant="ghost" disabled={busy} onAction={runDef(d)}>Run scenario</ActionButton>
               </li>
             ))}
             {g === 'Controller and fail-safe' && (
