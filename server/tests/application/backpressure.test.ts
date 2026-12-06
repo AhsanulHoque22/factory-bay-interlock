@@ -9,7 +9,7 @@ describe('bounded per-junction queue', () => {
     resetStats();
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
-    const t = await makeCoord({ junctions: ['A', 'B'], deps: { limits: { maxQueuePerJunction: 3 }, yieldInLock: (id) => (id === 'A' ? gate : Promise.resolve()) } });
+    const t = await makeCoord({ junctions: ['A', 'B'], deps: { limits: { maxQueuePerJunction: 3, telemetryQueueFraction: 1 }, yieldInLock: (id) => (id === 'A' ? gate : Promise.resolve()) } });
     const first = [1, 2, 3].map(() => t.coord.ingestTelemetry({ ...arrive(), junctionId: 'A' }));
     await new Promise((r) => setImmediate(r));
     const err = await t.coord.ingestTelemetry({ ...arrive(), junctionId: 'A' }).catch((e) => e);

@@ -16,7 +16,7 @@ describe('junction CRUD', () => {
     expect(nf.status).toBe(404);
     expect(nf.body.error.code).toBe('JUNCTION_NOT_FOUND');
     expect(Object.keys(a.body).sort()).toEqual(
-      ['actualSignals', 'actualState', 'activeVehicles', 'controller', 'controllerStatus', 'desiredSignals', 'desiredState', 'id', 'manual', 'mode', 'modeReason', 'name', 'pendingCommand', 'queues', 'scores', 'serverTime', 'updatedAt'].sort(),
+      ['actualSignals', 'actualState', 'activeVehicles', 'committed', 'controller', 'controllerStatus', 'desiredSignals', 'desiredState', 'id', 'manual', 'mode', 'modeReason', 'name', 'pendingCommand', 'queues', 'scores', 'serverTime', 'updatedAt'].sort(),
     );
     expect(a.body).toMatchObject({
       mode: 'AUTOMATIC',

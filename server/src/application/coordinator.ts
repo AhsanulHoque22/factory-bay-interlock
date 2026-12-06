@@ -14,6 +14,7 @@ import {
   type TelemetryEvent,
 } from '../domain';
 import { copyVehicles, newVehicleMap } from '../domain/types';
+import { isYellow } from '../domain/signals';
 import type { Clock } from '../infrastructure/clock';
 import type { SimulatedController } from '../infrastructure/controller';
 import { StoreConflictError, hashPayload, type Store } from '../infrastructure/store';
@@ -98,11 +99,23 @@ export const DEFAULT_MAINTENANCE: MaintenanceConfig = { tombstoneRetentionMs: 3_
 export interface Limits {
   maxQueuePerJunction: number;
   controllerSendTimeoutMs: number;
+  /**
+   * Traffic classes. Only ORDINARY telemetry is limited, and only up to this fraction of `maxQueuePerJunction`, so
+   * control inputs keep headroom. Control inputs (timer fires, controller ACKs and delayed replies, operator commands
+   * including RETURN_TO_AUTOMATIC, EMERGENCY telemetry, boot) are never rejected: dropping one would strand a junction
+   * (a lost ACK_TIMEOUT means no failsafe). Env: TELEMETRY_QUEUE_FRACTION (0 to 1].
+   */
+  telemetryQueueFraction: number;
 }
-export const limitsFromEnv = (): Limits => ({
-  maxQueuePerJunction: envNum('MAX_QUEUE_PER_JUNCTION', 500),
-  controllerSendTimeoutMs: envNum('CONTROLLER_SEND_TIMEOUT_MS', 2000),
-});
+export const limitsFromEnv = (): Limits => {
+  const telemetryQueueFraction = envNum('TELEMETRY_QUEUE_FRACTION', 0.8);
+  if (telemetryQueueFraction > 1) throw new Error(`TELEMETRY_QUEUE_FRACTION must be in (0, 1], got "${process.env.TELEMETRY_QUEUE_FRACTION}"`);
+  return {
+    maxQueuePerJunction: envNum('MAX_QUEUE_PER_JUNCTION', 500),
+    controllerSendTimeoutMs: envNum('CONTROLLER_SEND_TIMEOUT_MS', 2000),
+    telemetryQueueFraction,
+  };
+};
 
 /** Typed backpressure error: the transport's AppError handler already maps it to HTTP 503. */
 export class QueueFullError extends AppError {
@@ -160,6 +173,10 @@ export class Coordinator {
   private readonly depth = new Map<string, number>();
   /** Bumped when a junction's memory is reloaded behind the lock's back (failed COMMIT). */
   private readonly gen = new Map<string, number>();
+  /** Staged-but-not-yet-committed runs per junction (drives the snapshot's `committed` marker). */
+  private readonly uncommitted = new Map<string, number>();
+  /** The last state known to be on disk, kept in case a reload after a failed COMMIT also fails. */
+  private readonly lastCommitted = new Map<string, JunctionState>();
 
   constructor(private readonly deps: CoordinatorDeps) {
     this.timers = new TimerRegistry(deps.clock);
@@ -175,7 +192,8 @@ export class Coordinator {
   // group-commit window (a few ms) ahead of the disk; an ACKNOWLEDGED write is always already durable.
 
   view(st: JunctionState) {
-    return toSnapshot(st, this.deps.clock.nowMs(), this.deps.controller.getBehavior(st.id), this.cfg);
+    // `committed: false` means this snapshot reflects a write still inside its group-commit window (a few ms).
+    return { ...toSnapshot(st, this.deps.clock.nowMs(), this.deps.controller.getBehavior(st.id), this.cfg), committed: !this.uncommitted.has(st.id) };
   }
   list() {
     return [...this.states.values()].map((s) => this.view(s));
@@ -210,14 +228,18 @@ export class Coordinator {
   /** BOOT every persisted junction exactly once. Timers are never restored. */
   async boot(): Promise<void> {
     const ids = this.deps.store.junctionIds();
-    for (const id of ids) this.states.set(id, this.deps.store.loadJunction(id, { activeOnly: true })!);
+    for (const id of ids) {
+      const st = this.deps.store.loadJunction(id, { activeOnly: true })!;
+      this.states.set(id, st);
+      this.lastCommitted.set(id, st);
+    }
     await this.deps.store.stage(() => this.maintain(ids)).durable;
     await Promise.all(
       ids.map((id) =>
         this.run(id, (s, now) => {
           const r = apply(s, { kind: 'BOOT' }, now, this.cfg);
           return { result: r, value: undefined };
-        }),
+        }, undefined, true),
       ),
     );
   }
@@ -261,6 +283,7 @@ export class Coordinator {
       }, () => {
         controller.getBehavior(jid);
         this.states.set(jid, st);
+        this.lastCommitted.set(jid, st);
       });
       await staged.durable;
       return this.view(st);
@@ -285,7 +308,7 @@ export class Coordinator {
       // Throwing inside the staged write rolls back the processed_events row too.
       if (r.outcome.code === 'INVALID') throw new AppError(400, 'INVALID_PAYLOAD', r.outcome.detail ?? 'Invalid telemetry event');
       return { result: r, value: r.outcome.code as TelemetryStatus };
-    }, req.event.vehicleId);
+    }, req.event.vehicleId, req.event.vehicleType === 'EMERGENCY');
     stats.event(status === 'DUPLICATE_IGNORED');
     return { status, junction_id: id };
   }
@@ -298,7 +321,7 @@ export class Coordinator {
       if (rej) return { result: r, value: { error: new AppError(rej[0], rej[1], r.outcome.detail ?? r.outcome.code) } };
       if (r.outcome.code === 'INVALID') return { result: r, value: { error: new AppError(400, 'INVALID_PAYLOAD', r.outcome.detail ?? 'Invalid command') } };
       return { result: r, value: { accepted: true as const, mode: r.state.mode } };
-    });
+    }, undefined, true);
     // Rejections still persist their audit rows; the error is raised after the commit.
     if ('error' in v) throw v.error;
     return v;
@@ -310,7 +333,7 @@ export class Coordinator {
     return this.run(id, (st, now) => {
       const r = apply(st, { kind: 'ACK', reply }, now, this.cfg);
       return { result: r, value: r.outcome };
-    });
+    }, undefined, true);
   }
 
   /** Simulated delayed reply. Delivery goes through the same exclusive path. */
@@ -327,12 +350,44 @@ export class Coordinator {
     });
   }
 
-  private onTimer(id: string, input: Extract<EngineInput, { kind: 'TIMER' }>): void {
+  /**
+   * A timer fire is a control input: it bypasses the queue limit, and if its run fails for any reason (a failed COMMIT, a
+   * storage error) it is retried with backoff instead of being forgotten, because the registry entry is already gone.
+   */
+  private onTimer(id: string, input: Extract<EngineInput, { kind: 'TIMER' }>, attempt = 0): void {
     if (this.closed) return;
     this.run(id, (st, now) => {
       const r = apply(st, input, now, this.cfg);
       return { result: r, value: undefined };
-    }).catch((e) => this.fail(`timer ${input.timer} failed`, e));
+    }, undefined, true).catch((e) => {
+      this.fail(`timer ${input.timer} failed`, e);
+      if (this.closed || this.fenced || this.deps.store.isFenced || !this.states.has(id)) return;
+      this.timers.arm(id, Math.min(100 * 2 ** attempt, 5000), () => this.onTimer(id, input, attempt + 1));
+    });
+  }
+
+  /**
+   * Re-derive the timers a junction needs from its persisted state alone (the BOOT idea without BOOT's ALL_RED reset):
+   * pending command -> ACK_TIMEOUT (+ FAILSAFE_RETRY), yellow -> YELLOW_DONE, degraded recovery -> ALL_RED_DONE, lease ->
+   * LEASE_EXPIRED, and one immediate settle recheck that re-arms min-green, starvation and all-red waits. Early fires are
+   * safe: the engine re-arms for what is left.
+   */
+  private rederiveTimers(id: string): void {
+    const st = this.states.get(id);
+    if (!st || this.closed) return;
+    const c = this.cfg;
+    const now = this.deps.clock.nowMs();
+    this.timers.cancelAll(id);
+    const arm = (timer: Extract<EngineInput, { kind: 'TIMER' }>['timer'], ms: number) =>
+      this.timers.arm(id, Math.max(1, Math.ceil(ms)), () => this.onTimer(id, { kind: 'TIMER', timer, epoch: st.epoch }));
+    if (st.pending) {
+      arm('ACK_TIMEOUT', c.ACK_TIMEOUT_MS - (now - st.pending.sentAt));
+      if (st.mode === 'DEGRADED' && st.pending.purpose === 'FAILSAFE') arm('FAILSAFE_RETRY', c.FAILSAFE_RETRY_MS);
+    }
+    if (st.manual) arm('LEASE_EXPIRED', st.manual.expiresAt - now);
+    if (!st.pending && st.mode !== 'DEGRADED' && isYellow(st.actual) && st.desired === st.actual) arm('YELLOW_DONE', c.YELLOW_MS - (now - (st.actualSince ?? now)));
+    if (!st.pending && st.mode === 'DEGRADED' && st.actual === 'ALL_RED') arm('ALL_RED_DONE', c.ALL_RED_MS - (now - (st.allRedSince ?? now)));
+    arm('STARVATION_CHECK', 1);
   }
 
   // ---- machinery ----
@@ -359,12 +414,13 @@ export class Coordinator {
   }
 
   /** `vehicleId`: the one vehicle whose record (even CLEARED) the step reads. All other tombstones stay in the database. */
-  private async run<T>(id: string, fn: (st: JunctionState, now: number) => Step<T>, vehicleId?: string): Promise<T> {
+  private async run<T>(id: string, fn: (st: JunctionState, now: number) => Step<T>, vehicleId?: string, control = false): Promise<T> {
     this.assertWritable();
     const queued = this.depth.get(id) ?? 0;
-    if (queued >= this.lim.maxQueuePerJunction) {
+    const limit = Math.max(1, Math.floor(this.lim.maxQueuePerJunction * this.lim.telemetryQueueFraction));
+    if (!control && queued >= limit) {
       stats.busy();
-      throw new QueueFullError(id, queued, this.lim.maxQueuePerJunction);
+      throw new QueueFullError(id, queued, limit);
     }
     this.depth.set(id, queued + 1);
     stats.depth(queued + 1);
@@ -408,9 +464,10 @@ export class Coordinator {
     }
     let step!: Step<T>;
     let post = base;
+    let next = st;
     const staged = this.stageWrite(
       () => {
-        if (++this.runs % this.maint.every === 0) this.maintain([id]);
+        if (++this.runs % this.maint.every === 0) this.maintain([...this.states.keys()]);
         step = fn(base, now);
         post = step.result?.state ?? base;
         if (step.result && step.result.state !== base) store.saveJunction(step.result.state, base);
@@ -424,17 +481,26 @@ export class Coordinator {
             desiredState: post.desired, actualState: post.actual, details: 'details' in a ? a.details : {}, createdAt: now,
           });
         }
+        // Swap memory as the LAST step of the staged unit, so nothing after it can throw and leave memory ahead of the
+        // savepoint. A synchronous flush inside stage() (MAX_BATCH) that fails then runs recover() AFTER this swap, so the
+        // reloaded disk state wins. `next` and the uncommitted marker must exist before any after-callback can run.
+        next = post === base ? st : post.vehicles === st.vehicles ? post : activeOnly(post);
+        this.states.set(id, next);
+        this.uncommitted.set(id, (this.uncommitted.get(id) ?? 0) + 1);
         return step.value;
       },
-      () => this.afterCommit(id, base, post, step),
+      () => this.afterCommit(id, base, post, step, next),
       () => this.recover(id),
     );
-    this.states.set(id, post === base ? st : post.vehicles === st.vehicles ? post : activeOnly(post));
     return { value: staged.value, durable: staged.durable };
   }
 
   /** Post-commit, in staging order: transition counters, timers, then SEND. Runs inside Store.flush, outside any lock. */
-  private afterCommit(id: string, before: JunctionState, post: JunctionState, step: Step<unknown>): void {
+  private afterCommit(id: string, before: JunctionState, post: JunctionState, step: Step<unknown>, next: JunctionState): void {
+    const n = (this.uncommitted.get(id) ?? 1) - 1;
+    if (n <= 0) this.uncommitted.delete(id);
+    else this.uncommitted.set(id, n);
+    this.lastCommitted.set(id, next);
     if (post.desired !== before.desired) stats.transition();
     if (post.mode === 'DEGRADED' && before.mode !== 'DEGRADED') stats.degraded();
     if (this.closed || !step.result) return;
@@ -445,14 +511,24 @@ export class Coordinator {
   /** The batch holding this junction's staged write failed to COMMIT: memory is ahead of disk, so reload the committed state. */
   private recover(id: string): void {
     this.gen.set(id, (this.gen.get(id) ?? 0) + 1);
+    this.uncommitted.delete(id);
     try {
       const fresh = this.deps.store.loadJunction(id, { activeOnly: true });
-      if (fresh) this.states.set(id, fresh);
-      else this.states.delete(id);
+      if (fresh) {
+        this.states.set(id, fresh);
+        this.lastCommitted.set(id, fresh);
+      } else {
+        this.states.delete(id);
+        this.lastCommitted.delete(id);
+      }
     } catch (e) {
-      this.states.delete(id);
+      // Keep serving (and operating on) the last state known to be on disk rather than letting the junction vanish.
+      const last = this.lastCommitted.get(id);
+      if (last) this.states.set(id, last);
+      else this.states.delete(id);
       this.fail('could not reload a junction after a failed commit', e);
     }
+    this.rederiveTimers(id); // the failed batch ran none of its effects: rebuild the timers from the state on disk
   }
 
   /**

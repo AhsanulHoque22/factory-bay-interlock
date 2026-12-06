@@ -32,11 +32,13 @@ Error body for every non-2xx response: `{ "error": { "code": "STRING_CODE", "mes
   "manual": null,
   "pendingCommand": null,
   "controller": { "behavior": "AUTO_ACK", "delayMs": 200 },
+  "committed": true,
   "serverTime": 1765060012000,
   "updatedAt": 1765060011000
 }
 ```
 
+`committed`: `true` when the snapshot is exactly what is on disk; `false` for the few milliseconds (one group-commit window) while it reflects a write that is staged but not yet committed. An acknowledged write is always committed; only a concurrent `GET` can see `false`.
 `manual` when set: `{ "phase": "NS", "operatorId": "op1" | null, "expiresAt": 1765060120000 }`.
 `pendingCommand` when set: `{ "commandId": "A-3-1", "state": "NS_YELLOW", "purpose": "TRANSITION" }`.
 

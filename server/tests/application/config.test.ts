@@ -15,15 +15,16 @@ afterEach(() => {
 describe('environment configuration', () => {
   it('has sane defaults and reads every documented variable', () => {
     expect(maintenanceFromEnv()).toEqual({ tombstoneRetentionMs: 3_600_000, eventRetentionMs: 86_400_000, every: 200 });
-    expect(limitsFromEnv()).toEqual({ maxQueuePerJunction: 500, controllerSendTimeoutMs: 2000 });
+    expect(limitsFromEnv()).toEqual({ maxQueuePerJunction: 500, controllerSendTimeoutMs: 2000, telemetryQueueFraction: 0.8 });
     expect(durabilityFromEnv({})).toBe('full');
     process.env.TOMBSTONE_RETENTION_MS = '10';
     process.env.EVENT_TTL_MS = '20';
     process.env.MAINTENANCE_EVERY = '3';
     process.env.MAX_QUEUE_PER_JUNCTION = '7';
     process.env.CONTROLLER_SEND_TIMEOUT_MS = '99';
+    process.env.TELEMETRY_QUEUE_FRACTION = '0.8';
     expect(maintenanceFromEnv()).toEqual({ tombstoneRetentionMs: 10, eventRetentionMs: 20, every: 3 });
-    expect(limitsFromEnv()).toEqual({ maxQueuePerJunction: 7, controllerSendTimeoutMs: 99 });
+    expect(limitsFromEnv()).toEqual({ maxQueuePerJunction: 7, controllerSendTimeoutMs: 99, telemetryQueueFraction: 0.8 });
     expect(durabilityFromEnv({ DURABILITY: 'NORMAL' })).toBe('normal');
     process.env.MAX_BATCH = '5';
     process.env.WAL_LIMIT_BYTES = '1000';
@@ -38,6 +39,9 @@ describe('environment configuration', () => {
     expect(() => limitsFromEnv()).toThrow(/MAX_QUEUE_PER_JUNCTION/);
     process.env.MAX_QUEUE_PER_JUNCTION = 'abc';
     expect(() => limitsFromEnv()).toThrow(/MAX_QUEUE_PER_JUNCTION/);
+    process.env.MAX_QUEUE_PER_JUNCTION = '5';
+    process.env.TELEMETRY_QUEUE_FRACTION = '1.5';
+    expect(() => limitsFromEnv()).toThrow(/TELEMETRY_QUEUE_FRACTION/);
   });
 
   it('DURABILITY=normal in the environment is what openDb uses when no option is passed', () => {

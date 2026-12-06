@@ -100,6 +100,8 @@ export class Store {
   /** Last known row version per junction (optimistic concurrency, see saveJunction). */
   private readonly versions = new Map<string, number>();
   private batch: Batch | null = null;
+  /** While a stage runs: (junction, previous version) for every version bump, so a rolled-back savepoint can undo them. */
+  private versionLog: Array<[string, number | undefined]> | null = null;
   /** Set by the first version conflict: this process must not write again. */
   private fenced: StoreConflictError | null = null;
   private readDb: Database.Database | null = null;
@@ -148,12 +150,22 @@ export class Store {
     const b = this.batch;
     this.db.exec('SAVEPOINT stage');
     let value: T;
+    const log: Array<[string, number | undefined]> = [];
+    this.versionLog = log;
     try {
       value = fn();
     } catch (e) {
       this.db.exec('ROLLBACK TO stage; RELEASE stage');
+      // The savepoint undid the rows; undo the in-memory row versions too, or the next save reports a false writer conflict.
+      for (let i = log.length - 1; i >= 0; i--) {
+        const [id, prev] = log[i]!;
+        if (prev === undefined) this.versions.delete(id);
+        else this.versions.set(id, prev);
+      }
       if (b.runs === 0 && b.afters.length === 0) this.abortEmptyBatch();
       throw e;
+    } finally {
+      this.versionLog = null;
     }
     this.db.exec('RELEASE stage');
     b.runs++;
@@ -404,6 +416,7 @@ export class Store {
              @target_phase, @epoch, @cmd_seq, @pending_json, @state_since, @green_started_at, @red_since_ns,
              @red_since_ew, @all_red_since, @manual_json, @updated_at, @recovery_cause, @actual_since, 1)`,
         ).run(params);
+        this.versionLog?.push([s.id, undefined]);
         this.versions.set(s.id, 1);
       } else {
         const r = this.prep(
@@ -419,6 +432,7 @@ export class Store {
           this.fenced = new StoreConflictError(`Junction ${s.id} was changed by another writer (expected row version ${known}). Another server process is writing this database; this process must stop (the single-writer guard was bypassed).`);
           throw this.fenced;
         }
+        this.versionLog?.push([s.id, known]);
         this.versions.set(s.id, known + 1);
       }
 
