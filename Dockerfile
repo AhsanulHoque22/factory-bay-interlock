@@ -3,7 +3,7 @@
 # (--format docker keeps the HEALTHCHECK instruction, which OCI image format drops.)
 # Base images are pinned by digest (tag kept for readability). Refresh with dependabot (docker ecosystem) or:
 #   podman pull docker.io/library/node:24-slim && podman image inspect --format '{{.Digest}}' node:24-slim
-FROM docker.io/library/node:24-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS build
+FROM docker.io/library/node:26-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS build
 WORKDIR /app
 # toolchain only used if better-sqlite3 has no prebuilt binary for this platform
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ \
@@ -31,7 +31,7 @@ ENTRYPOINT []
 CMD ["/bin/sh", "-c", ": \"${DEMO_BAY_TOKEN:?DEMO_BAY_TOKEN must be set}\" && envsubst '${DEMO_BAY_TOKEN}' < /etc/nginx/bay.conf.template > /tmp/bay.conf && exec nginx -g 'daemon off;'"]
 
 # last stage = default target
-FROM docker.io/library/node:24-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS api
+FROM docker.io/library/node:26-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS api
 # NODE_ENV=production makes the server refuse to start without BAY_TOKENS and turns the simulator endpoints off.
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000 DB_PATH=/data/bay.db
 WORKDIR /app
