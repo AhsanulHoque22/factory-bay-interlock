@@ -23,7 +23,7 @@ Secure by default:
 - `NODE_ENV=production` with no tokens: the process exits 1 with a clear message (the image sets `NODE_ENV=production`).
 - Development with no tokens: runs open, logs `AUTHENTICATION IS DISABLED` at warn level at start-up, and `/api/health` reports `"auth": "disabled"`. Do not expose that instance.
 - `ENABLE_SIMULATOR_ENDPOINTS` defaults to `true` outside production and `false` in production. When false the two simulator routes are not registered and answer `404 NOT_FOUND` to everybody, admin included. The compose demo sets it to `true`.
-- The token name (never the token) is the audit `operatorId` for operator commands when the body has no `operator_id`; an explicit `operator_id` in the body wins.
+- With auth on, the token name (never the token) is the audit `operatorId` for operator commands. A body `operator_id` is IGNORED, because honouring it let one caller take over another operator's lease and write any identity into the audit trail (found in review, regression test `tests/security/operatorIdentity.test.ts`). With auth off (dev mode) the body value is used.
 
 Token rotation: add the new `name:role:token` next to the old one, restart, move clients, remove the old entry. Tokens are static and long-lived, which is the main residual risk (see below).
 
@@ -78,3 +78,19 @@ ServiceAccounts with `automountServiceAccountToken: false`; `runAsNonRoot`, secc
 - The audit trail lives in SQLite with no tamper evidence (no hash chaining); anyone with file access can edit it.
 - No automated DAST; the in-repo tests are the evidence. CI has not been executed on GitHub.
 - Zod object schemas strip unknown keys rather than reject them (`.strict()` was not added) so existing clients that send extra fields keep working; the contract does not require rejection.
+
+
+## Independent review round (AppSec) and what was done
+
+| Finding | Severity | Status |
+|---|---|---|
+| Body `operator_id` allowed lease takeover and audit spoofing | Medium | Fixed (identity comes from the token), tested |
+| Unmatched routes (404) were not rate limited | Low | Fixed, tested |
+| k8s manifest enabled simulator endpoints in a production pod; `:latest` images | Medium / Low | Fixed: simulator off by default, immutable tag placeholder |
+| NetworkPolicy let the whole `monitoring` namespace reach the API port, which allows `X-Forwarded-For` spoofing when `TRUST_PROXY` is on | Medium | Rule commented out by default, with the reason |
+| Failed-auth throttle is keyed by client IP, so it is only as strong as the proxy chain | Medium | Accepted and documented: keep the API unreachable except through the proxy, never set `TRUST_PROXY` on an internet-facing port |
+| Behind an ingress, all users share one nginx and API per-IP bucket | Medium | Documented: configure `set_real_ip_from` and `real_ip_header` in nginx for your ingress |
+| Demo web tier hands its token's role to every visitor | Medium | Documented demo-only. Real deployments terminate OIDC at the ingress and use per-user tokens |
+| Registered routes answer 401 while unknown ones answer 404 (route enumeration), `/api/health` reveals the auth mode | Low | Accepted: no secrets exposed |
+| GitHub Actions pinned by tag, not SHA; static shared tokens with no expiry | Low | Accepted for this scope, listed as production work |
+| `RETURN_TO_AUTOMATIC` has no lease-holder check (any operator may end a lease) | Design | Deliberate: an operator must always be able to hand control back to the safe automatic mode. It is audited with the caller's identity |

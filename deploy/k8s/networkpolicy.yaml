@@ -22,12 +22,13 @@ spec:
             matchLabels: { app: bay-web }
       ports:
         - { port: 3000, protocol: TCP }
-    # Prometheus scrape (needs a viewer token). Adjust the namespace label to where Prometheus runs, or delete.
-    - from:
-        - namespaceSelector:
-            matchLabels: { kubernetes.io/metadata.name: monitoring }
-      ports:
-        - { port: 3000, protocol: TCP }
+    # Prometheus scrape (needs a viewer token). DISABLED by default: with TRUST_PROXY on, any client that can reach
+    # port 3000 directly can spoof X-Forwarded-For and dodge the per-IP limiter. Enable only for the Prometheus pods.
+    # - from:
+    #     - namespaceSelector:
+    #         matchLabels: { kubernetes.io/metadata.name: monitoring }
+    #   ports:
+    #     - { port: 3000, protocol: TCP }
 ---
 # Web: ingress from the ingress controller namespace; egress only to the API and cluster DNS.
 apiVersion: networking.k8s.io/v1

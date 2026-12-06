@@ -115,7 +115,6 @@ export async function buildApp(deps: AppDeps): Promise<BuiltApp> {
     req.log.error({ err }, 'unhandled error');
     return reply.code(500).send(errBody('INTERNAL_ERROR', 'Internal server error'));
   });
-  app.setNotFoundHandler((req, reply) => reply.code(404).send(errBody('NOT_FOUND', `${req.method} ${String(req.url).split('?')[0]} not found`)));
 
   await app.register(helmet, {
     contentSecurityPolicy: { useDefaults: false, directives: { defaultSrc: ["'none'"], frameAncestors: ["'none'"] } },
@@ -136,6 +135,11 @@ export async function buildApp(deps: AppDeps): Promise<BuiltApp> {
     // Per client IP, evaluated BEFORE authentication so unauthenticated token guessing is throttled too.
     await app.register(rateLimit, { global: true, max: rl.max, timeWindow: rl.windowMs, errorResponseBuilder: buildErr });
   }
+  // Unmatched routes are not covered by the global limiter unless the not-found handler opts in.
+  app.setNotFoundHandler(
+    rl.enabled ? { preHandler: app.rateLimit() } : {},
+    (req, reply) => reply.code(404).send(errBody('NOT_FOUND', `${req.method} ${String(req.url).split('?')[0]} not found`)),
+  );
 
   app.addHook('onSend', async (req, reply) => {
     void reply.header('x-request-id', req.id);

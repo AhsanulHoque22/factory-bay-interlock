@@ -127,3 +127,14 @@ describe('input and abuse controls', () => {
     await t.app.close();
   });
 });
+
+describe('unmatched routes are rate limited too', () => {
+  it('a flood of 404s from one IP is throttled to 429', async () => {
+    const t = await makeSecureApp({ rateLimit: rl });
+    const statuses: number[] = [];
+    for (let i = 0; i < 10; i++) statuses.push((await t.call('GET', `/api/nope-${i}`, { token: TOKENS.viewer })).status);
+    expect(statuses.slice(0, 5).every((s) => s === 404)).toBe(true);
+    expect(statuses.slice(5).every((s) => s === 429)).toBe(true);
+    await t.app.close();
+  });
+});

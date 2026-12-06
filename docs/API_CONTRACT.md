@@ -66,7 +66,7 @@ Body (snake_case):
 
 ### `POST /api/junctions/:id/commands`
 Body `{ "command": "MANUAL_GREEN_REQUEST" | "RETURN_TO_AUTOMATIC", "direction"?: Direction, "phase"?: "NS"|"EW", "operator_id"?: string, "ttl_seconds"?: number }`.
-`MANUAL_GREEN_REQUEST` needs `direction` or `phase`. Clients never send raw signal states; a body with a field such as `state`, `signals`, `desired_state` or `actual_state` posted to this commands endpoint gets `400 RAW_STATE_WRITE_REJECTED`. There is no endpoint that accepts raw lamp states.
+`MANUAL_GREEN_REQUEST` needs `direction` or `phase`. `operator_id` is honoured only when authentication is disabled; with auth on the identity is the token's name and the body value is ignored. Clients never send raw signal states; a body with a field such as `state`, `signals`, `desired_state` or `actual_state` posted to this commands endpoint gets `400 RAW_STATE_WRITE_REJECTED`. There is no endpoint that accepts raw lamp states.
 - `202 { "accepted": true, "mode": "MANUAL" }`.
 - `409 LEASE_HELD` another operator holds an active lease. `409 EMERGENCY_ACTIVE`. `409 JUNCTION_DEGRADED` for `MANUAL_GREEN_REQUEST` while DEGRADED. `404`. `400`.
 - `RETURN_TO_AUTOMATIC` also clears a latched DEGRADED: it commands ALL_RED, waits for a fresh ACK plus the 2 s hold, then resumes AUTOMATIC. If the controller is still faulty it answers `409 CONTROLLER_FAULT` with the reason.

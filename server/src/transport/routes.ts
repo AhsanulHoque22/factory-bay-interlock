@@ -61,8 +61,9 @@ export function registerRoutes(app: FastifyInstance, { coordinator, store, contr
       throw new AppError(400, 'RAW_STATE_WRITE_REJECTED', 'Clients cannot write signal state; send a command instead');
     }
     const b = parse(commandBody, raw);
-    // The authenticated token name is the audit identity unless the client names an operator explicitly.
-    const operatorId = b.operator_id ?? req.principal?.name;
+    // With auth on, identity comes ONLY from the token (a body operator_id would allow lease takeover and audit spoofing).
+    // With auth off (dev mode) there is no principal, so the body value is honoured.
+    const operatorId = req.principal ? req.principal.name : b.operator_id;
     let command: OperatorCommand;
     if (b.command === 'RETURN_TO_AUTOMATIC') {
       command = { command: 'RETURN_TO_AUTOMATIC', ...(operatorId ? { operatorId } : {}) };

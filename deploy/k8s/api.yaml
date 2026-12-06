@@ -51,7 +51,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: api
-          image: bay-api:latest   # replace with your registry path and an immutable tag or digest
+          image: bay-api:0.1.0   # build and push as an immutable tag or digest, never :latest
           imagePullPolicy: IfNotPresent
           ports:
             - { name: http, containerPort: 3000 }
@@ -63,8 +63,9 @@ spec:
             - { name: TRUST_PROXY, value: "1" }        # one hop: the web tier. Direct access is blocked by the NetworkPolicy.
             - { name: SHUTDOWN_DRAIN_MS, value: "3000" }
             - { name: SHUTDOWN_TIMEOUT_MS, value: "15000" }
-            # Real deployments keep the simulator off (default in production). The demo web tier needs it:
-            - { name: ENABLE_SIMULATOR_ENDPOINTS, value: "true" }
+            # OFF by default: with it on, any caller holding a simulator-role token can forge controller ACKs.
+            # The demo web console needs it ("true"), but never ship that to a shared cluster.
+            - { name: ENABLE_SIMULATOR_ENDPOINTS, value: "false" }
             - name: BAY_TOKENS
               valueFrom: { secretKeyRef: { name: bay-secrets, key: BAY_TOKENS } }
           startupProbe:

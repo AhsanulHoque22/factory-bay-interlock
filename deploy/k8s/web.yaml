@@ -32,7 +32,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: web
-          image: bay-web:latest   # replace with your registry path and an immutable tag or digest
+          image: bay-web:0.1.0   # build and push as an immutable tag or digest, never :latest
           imagePullPolicy: IfNotPresent
           ports:
             - { name: http, containerPort: 8080 }

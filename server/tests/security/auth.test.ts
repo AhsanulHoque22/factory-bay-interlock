@@ -107,7 +107,7 @@ describe('authentication details', () => {
     await t.app.close();
   });
 
-  it('records the token name as operator_id fallback in the audit trail; an explicit operator_id wins', async () => {
+  it('records the token name as the audit identity; a body operator_id is ignored when auth is on', async () => {
     const t = await makeSecureApp();
     await t.call('POST', '/api/junctions', { token: TOKENS.admin, payload: { id: 'A', name: 'A' } });
     await t.call('POST', '/api/junctions/A/commands', { token: TOKENS.operator, payload: { command: 'MANUAL_GREEN_REQUEST', direction: 'NORTH' } });
@@ -115,7 +115,8 @@ describe('authentication details', () => {
     expect(JSON.stringify(h.body.items)).toContain('operator-client');
     await t.call('POST', '/api/junctions/A/commands', { token: TOKENS.operator, payload: { command: 'RETURN_TO_AUTOMATIC', operator_id: 'alice' } });
     h = await t.call('GET', '/api/junctions/A/history?limit=100&event_type=RETURN_TO_AUTOMATIC', { token: TOKENS.viewer });
-    expect(JSON.stringify(h.body.items)).toContain('alice');
+    expect(JSON.stringify(h.body.items)).toContain('operator-client');
+    expect(JSON.stringify(h.body.items)).not.toContain('alice');
     await t.app.close();
   });
 
