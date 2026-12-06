@@ -227,7 +227,7 @@ A transaction either commits the state and its audit rows together or neither, s
 - All of section 3 of the spec: telemetry (idempotent, out-of-order safe), scheduling with starvation protection, emergency and manual override with documented policy, per-junction serialisation, controller ACK/NACK/OFFLINE/delayed ACK, filterable history, junction creation, persisted state and audit log, crash recovery.
 - Frontend (section 4): live view of desired versus actual signals, queues, mode and controller status; control panel for arrivals, clearances, emergencies, manual override and controller faults; a one-click Concurrent Stress Test; filterable audit history; junction switcher and creation form; loading and disabled states; error banners.
 - Dockerfile (api and web targets), `compose.yaml`, Kubernetes manifests, four chaos drills, a smoke script.
-- API docs: [docs/API_CONTRACT.md](docs/API_CONTRACT.md). There is no Postman or Swagger export.
+- API docs: [docs/API_CONTRACT.md](docs/API_CONTRACT.md), plus a Postman collection in `docs/api/`. There is no OpenAPI/Swagger file.
 
 **Not done**
 
