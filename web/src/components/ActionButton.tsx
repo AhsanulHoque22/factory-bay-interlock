@@ -8,12 +8,13 @@ interface Props {
   disabled?: boolean;
   pressed?: boolean;
   title?: string;
+  id?: string;
   /** False for reads (Load older) so a read-only token does not disable them. */
   mutating?: boolean;
 }
 
 /** Button that disables itself while its own request is in flight. */
-export function ActionButton({ onAction, children, variant = 'ghost', disabled, pressed, title, mutating = true }: Props) {
+export function ActionButton({ onAction, children, variant = 'ghost', disabled, pressed, title, id, mutating = true }: Props) {
   const { readOnly } = useAuth();
   const locked = mutating && readOnly;
   const [busy, setBusy] = useState(false);
@@ -37,6 +38,7 @@ export function ActionButton({ onAction, children, variant = 'ghost', disabled, 
   return (
     <button
       type="button"
+      id={id}
       className={`btn btn-${variant}`}
       onClick={click}
       disabled={disabled || busy || locked}

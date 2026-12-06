@@ -32,7 +32,9 @@ npm run dev        # API on http://127.0.0.1:3000, web console on http://localho
 npm test           # server tests (Vitest)
 ```
 
-The Vite dev server proxies `/api` to the API, so open `http://localhost:5173`. With no junctions yet, create one in the console (or `POST /api/junctions`); the first one without an id is named `A`.
+The Vite dev server proxies `/api` to the API, so open `http://localhost:5173`.
+
+The console explains itself: a legend, a plain-English status banner, a four-scenario guided demo, and **section 8, an evaluation suite** of 14 one-click tests, each measuring one backend criterion (input validation, idempotency, out-of-order handling, queue integrity, no conflicting greens, the 5 s yellow and 2 s all-red timing, emergency preemption, manual-override arbitration, command-only API, concurrency burst, fail-safe on controller fault, latency under load, audit completeness, health). Each shows PASS or FAIL with the measured value. They run on scratch junctions `QA1` to `QA12`, never your own. On a dev box the suite passed 14 of 14, with auth off and with auth on. With no junctions yet, create one in the console (or `POST /api/junctions`); the first one without an id is named `A`.
 
 Outside production the API runs **open** (no tokens) and logs a loud warning, so `npm run dev` just works. In production it refuses to start without tokens. Main settings (the full table with every variable is in [docs/OPERATIONS.md](docs/OPERATIONS.md)):
 

@@ -1,11 +1,16 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { type Snapshot, getJunction, listJunctions } from './api';
 import { sameJson, sameSnapshot } from './equal';
 import { ModeAnnouncer } from './components/Announcer';
-import { OutageBanner } from './components/Banners';
+import { NoticeBanner, OutageBanner } from './components/Banners';
 import { ControlPanel } from './components/ControlPanel';
+import { Demo } from './components/Demo';
+import { EvalSuite } from './components/EvalSuite';
 import { History } from './components/History';
-import { IntersectionView } from './components/IntersectionView';
+import { LiveJunction, Waiting } from './components/IntersectionView';
+import { Legend } from './components/Legend';
+import { StatusBanner } from './components/StatusBanner';
+import { useNotices } from './components/useNotices';
 import { EmptyState, JunctionBar } from './components/JunctionBar';
 import { StressTest } from './components/StressTest';
 import { TokenPanel } from './components/TokenPanel';
@@ -14,15 +19,9 @@ import { usePolling } from './usePolling';
 
 function Skeleton() {
   return (
-    <div className="layout" aria-busy="true" aria-label="Loading junction">
-      <div className="stack">
-        <div className="skeleton" style={{ height: 520 }} />
-        <div className="skeleton" style={{ height: 120 }} />
-      </div>
-      <div className="stack">
-        <div className="skeleton" style={{ height: 460 }} />
-        <div className="skeleton" style={{ height: 140 }} />
-      </div>
+    <div className="stack" aria-busy="true" aria-label="Loading junction">
+      <div className="skeleton" style={{ height: 96 }} />
+      <div className="skeleton" style={{ height: 460 }} />
     </div>
   );
 }
@@ -47,10 +46,19 @@ export function App() {
 
   const refreshSnap = snap.refresh;
   const refreshList = list.refresh;
+  const [tick, setTick] = useState(0);
   const onChanged = useCallback(() => {
     refreshSnap();
     refreshList();
+    setTick((t) => t + 1);
   }, [refreshSnap, refreshList]);
+  const { notices, act, dismiss } = useNotices(onChanged);
+  const d = snap.data;
+  // What makes the audit log grow: when this changes the history is fetched again.
+  const signature = useMemo(
+    () => (d ? JSON.stringify([d.updatedAt, d.mode, d.modeReason, d.desiredState, d.actualState, d.pendingCommand?.commandId, d.manual?.operatorId, d.activeVehicles.length]) : ''),
+    [d],
+  );
   const onCreated = (s: Snapshot) => {
     setSelected(s.id);
     refreshList();
@@ -68,7 +76,7 @@ export function App() {
       <a className="skip" href="#main">Skip to console</a>
       {outage && outagePoll && <OutageBanner error={outage} failures={outagePoll.failures} retryAt={outagePoll.retryAt} lastOkAt={outagePoll.lastOkAt} onRetry={onChanged} />}
       <header className="topbar">
-        <h1>Bay Interlock <span className="muted">operator console</span></h1>
+        <h1>Bay Interlock</h1>
         {barJunctions && barJunctions.length > 0 && (
           <JunctionBar junctions={barJunctions} activeId={activeId} onSelect={setSelected} onCreated={onCreated} />
         )}
@@ -77,6 +85,10 @@ export function App() {
         </button>
       </header>
       <main id="main" className={outage ? 'is-stale' : undefined}>
+        <div className="intro">
+          <p className="lede">A traffic-light controller for a factory junction. Vehicles queue on four approaches, the backend decides who gets green and keeps the lights safe, and this page shows it live. Read it top to bottom.</p>
+          <Legend />
+        </div>
         <TokenPanel open={tokenOpen} onClose={() => setTokenOpen(false)} onSaved={onChanged} />
         {!junctions && !authFailed && !list.error && <Skeleton />}
         {!junctions && list.error && !list.error.isOutage && !authFailed && (
@@ -90,14 +102,17 @@ export function App() {
         {activeId && snap.data && (
           <>
             <ModeAnnouncer snap={snap.data} />
-            <div className="layout">
-              <IntersectionView snap={snap.data} skew={skew} />
-              <div className="stack">
-                <ControlPanel snap={snap.data} onChanged={onChanged} />
-                <StressTest junctionId={activeId} onChanged={onChanged} />
-              </div>
+            <StatusBanner snap={snap.data} skew={skew} />
+            <Demo snap={snap.data} act={act} />
+            <LiveJunction snap={snap.data} skew={skew} />
+            <Waiting snap={snap.data} />
+            <ControlPanel snap={snap.data} act={act} />
+            <StressTest junctionId={activeId} onChanged={onChanged} />
+            <History junctionId={activeId} signature={signature} tick={tick} />
+            <EvalSuite />
+            <div className="toasts" aria-live="polite">
+              {notices.map((n) => <NoticeBanner key={n.id} notice={n} onDismiss={() => dismiss(n.id)} />)}
             </div>
-            <History junctionId={activeId} />
           </>
         )}
       </main>

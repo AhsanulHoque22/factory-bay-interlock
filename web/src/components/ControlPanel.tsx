@@ -1,68 +1,52 @@
-import { useCallback, useRef, useState } from 'react';
+import { useState } from 'react';
 import {
-  type AckResult, type TelemetryEvent, type ControllerBehavior, DIRECTIONS, type Direction, type Phase, type Snapshot, type VehicleType,
-  postAck, postCommand, postEvent, putController, toApiError,
+  type AckResult, type ControllerBehavior, DIRECTIONS, type Direction, type Phase, type Snapshot, type TelemetryEvent, type VehicleType,
+  postAck, postCommand, postEvent, putController,
 } from '../api';
 import { arrivalEvent, clearedEvent, duplicateOf, staleOf } from '../sim';
 import { label } from '../format';
 import { ActionButton } from './ActionButton';
-import { type Notice, NoticeBanner } from './Banners';
+import type { Act } from './useNotices';
+import { Action, Endpoint, Section } from './ui';
 
 const TYPES: VehicleType[] = ['TRUCK', 'FORKLIFT', 'EMPLOYEE_VEHICLE'];
-const BEHAVIORS: ControllerBehavior[] = ['AUTO_ACK', 'MANUAL_ACK', 'ALWAYS_NACK', 'OFFLINE', 'SLOW_ACK'];
-const ACKS: AckResult[] = ['ACK', 'NACK', 'OFFLINE'];
+const BEHAVIORS: { b: ControllerBehavior; means: string }[] = [
+  { b: 'AUTO_ACK', means: 'Healthy: the controller confirms every lamp command after the reply delay.' },
+  { b: 'ALWAYS_NACK', means: 'Refuses every command. The junction falls back to DEGRADED, all red.' },
+  { b: 'OFFLINE', means: 'Says nothing at all, like a cut cable. The junction falls back to DEGRADED.' },
+  { b: 'SLOW_ACK', means: 'Replies too late. The 3 s watchdog trips and the junction goes DEGRADED (ACK_TIMEOUT).' },
+  { b: 'MANUAL_ACK', means: 'Never replies by itself. You answer by hand with the buttons below.' },
+];
+const ACKS: { r: AckResult; means: string }[] = [
+  { r: 'ACK', means: 'Confirm the command: the lamp really changed.' },
+  { r: 'NACK', means: 'Refuse the command.' },
+  { r: 'OFFLINE', means: 'Report the controller as unreachable.' },
+];
 
 interface Props {
   snap: Snapshot;
-  onChanged: () => void;
+  act: Act;
 }
 
-export function ControlPanel({ snap, onChanged }: Props) {
-  const [notices, setNotices] = useState<Notice[]>([]);
-  const nextId = useRef(0);
+export function ControlPanel({ snap, act }: Props) {
   const [direction, setDirection] = useState<Direction>('NORTH');
   const [vehicleType, setVehicleType] = useState<VehicleType>('TRUCK');
-  const [clearId, setClearId] = useState('');
   const [phase, setPhase] = useState<Phase>('NS');
   const [operator, setOperator] = useState('');
   const [delay, setDelay] = useState('');
   const [lastEvent, setLastEvent] = useState<TelemetryEvent | null>(null);
 
-  const act = useCallback(
-    (title: string, fn: () => Promise<string>) => async () => {
-      const id = nextId.current++;
-      try {
-        const message = await fn();
-        setNotices((n) => [{ id, kind: 'ok' as const, title, code: 'OK', message }, ...n.filter((x) => x.kind === 'error')].slice(0, 4));
-      } catch (e) {
-        const err = toApiError(e);
-        setNotices((n) => [{ id, kind: 'error' as const, title, code: err.code, status: err.status, message: err.message }, ...n].slice(0, 4));
-      }
-      onChanged();
-    },
-    [onChanged],
-  );
-
   const junction = snap.id;
-  const clearable = snap.activeVehicles.find((v) => v.vehicleId === clearId) ?? snap.activeVehicles[0];
   const delayMs = delay === '' ? undefined : Number(delay);
   const delayInvalid = delay !== '' && (!Number.isInteger(delayMs) || (delayMs as number) < 0);
+  const waiting = snap.activeVehicles.slice().sort((a, b) => Number(b.vehicleType === 'EMERGENCY') - Number(a.vehicleType === 'EMERGENCY') || b.waitSec - a.waitSec);
 
   return (
-    <section className="panel" aria-labelledby="ctl-h">
-      <h2 id="ctl-h">Operator control and simulation</h2>
-
-      <div className="notices" aria-live="polite">
-        {notices.map((n) => (
-          <NoticeBanner key={n.id} notice={n} onDismiss={() => setNotices((all) => all.filter((x) => x.id !== n.id))} />
-        ))}
-      </div>
-
-      <fieldset>
-        <legend>Vehicle events</legend>
+    <>
+      <Section n={3} id="try" title="Try it: simulate traffic" desc="Pretend to be the vehicle sensors. Each button sends one telemetry event, exactly as a real sensor would.">
         <div className="row">
           <label>
-            Direction
+            Direction it comes from
             <select value={direction} onChange={(e) => setDirection(e.target.value as Direction)}>
               {DIRECTIONS.map((d) => <option key={d}>{d}</option>)}
             </select>
@@ -74,96 +58,119 @@ export function ControlPanel({ snap, onChanged }: Props) {
             </select>
           </label>
         </div>
-        <div className="row">
-          <ActionButton variant="primary" onAction={act('Vehicle arrived', async () => {
-            const ev = arrivalEvent(junction, vehicleType, direction);
-            setLastEvent(ev);
-            return `${ev.vehicle_id}: ${(await postEvent(ev)).status}`;
-          })}>Vehicle arrives</ActionButton>
-          <ActionButton variant="danger" onAction={act('Emergency arrived', async () => {
-            const ev = arrivalEvent(junction, 'EMERGENCY', direction);
-            setLastEvent(ev);
-            return `${ev.vehicle_id}: ${(await postEvent(ev)).status}`;
-          })}>Emergency vehicle arrives</ActionButton>
+        <div className="actions">
+          <Action hint="Adds the vehicle to that direction's queue." endpoint="POST /api/telemetry/events">
+            <ActionButton variant="primary" onAction={act('Vehicle arrived', async () => {
+              const ev = arrivalEvent(junction, vehicleType, direction);
+              setLastEvent(ev);
+              return `${ev.vehicle_id}: ${(await postEvent(ev)).status}`;
+            })}>Vehicle arrives</ActionButton>
+          </Action>
+          <Action hint="Same, but an EMERGENCY vehicle. It takes priority over everything." endpoint="POST /api/telemetry/events">
+            <ActionButton variant="danger" onAction={act('Emergency arrived', async () => {
+              const ev = arrivalEvent(junction, 'EMERGENCY', direction);
+              setLastEvent(ev);
+              return `${ev.vehicle_id}: ${(await postEvent(ev)).status}`;
+            })}>Emergency vehicle arrives</ActionButton>
+          </Action>
         </div>
-        <div className="row" role="group" aria-label="Idempotency checks on the last arrival">
-          <ActionButton disabled={!lastEvent} title="Send the last arrival again with the same event id" onAction={act('Duplicate event', async () => {
-            if (!lastEvent) return '';
-            return `${lastEvent.vehicle_id}: ${(await postEvent(duplicateOf(lastEvent))).status}`;
-          })}>Resend last event (duplicate)</ActionButton>
-          <ActionButton disabled={!lastEvent} title="Send an older sequence number for the last vehicle" onAction={act('Stale event', async () => {
-            if (!lastEvent) return '';
-            return `${lastEvent.vehicle_id}: ${(await postEvent(staleOf(lastEvent))).status}`;
-          })}>Send stale sequence</ActionButton>
-        </div>
-        <div className="row">
-          <label>
-            Vehicle to clear
-            <select value={clearable?.vehicleId ?? ''} onChange={(e) => setClearId(e.target.value)} disabled={!clearable}>
-              {snap.activeVehicles.length === 0 && <option value="">No active vehicles</option>}
-              {snap.activeVehicles.map((v) => <option key={v.vehicleId} value={v.vehicleId}>{v.vehicleId} ({v.direction})</option>)}
-            </select>
-          </label>
-          <ActionButton disabled={!clearable} onAction={act('Vehicle cleared', async () => {
-            if (!clearable) return '';
-            return `${clearable.vehicleId}: ${(await postEvent(clearedEvent(junction, clearable.vehicleId, clearable.vehicleType))).status}`;
-          })}>Vehicle cleared</ActionButton>
-        </div>
-      </fieldset>
 
-      <fieldset>
-        <legend>Manual override</legend>
+        <h3>Check the backend ignores bad messages</h3>
+        <div className="actions">
+          <Action hint="Sends the last arrival again with the same event id. The queue must not grow: DUPLICATE_IGNORED." endpoint="POST /api/telemetry/events">
+            <ActionButton disabled={!lastEvent} title={lastEvent ? undefined : 'Send a vehicle arrival first'} onAction={act('Duplicate event', async () => {
+              if (!lastEvent) return '';
+              return `${lastEvent.vehicle_id}: ${(await postEvent(duplicateOf(lastEvent))).status}`;
+            })}>Resend last event (duplicate)</ActionButton>
+          </Action>
+          <Action hint="Sends an older sequence number for that vehicle. Late news must be ignored: STALE_OUT_OF_ORDER_IGNORED." endpoint="POST /api/telemetry/events">
+            <ActionButton disabled={!lastEvent} title={lastEvent ? undefined : 'Send a vehicle arrival first'} onAction={act('Stale event', async () => {
+              if (!lastEvent) return '';
+              return `${lastEvent.vehicle_id}: ${(await postEvent(staleOf(lastEvent))).status}`;
+            })}>Send stale sequence</ActionButton>
+          </Action>
+        </div>
+
+        <h3>Vehicle cleared</h3>
+        <p className="hint">The vehicle has driven through. Pressing Clear removes it from its queue. <Endpoint>POST /api/telemetry/events</Endpoint> (VEHICLE_CLEARED)</p>
+        {waiting.length === 0 ? <p className="muted">No vehicles are waiting.</p> : (
+          <ul className="clear-list">
+            {waiting.map((v) => (
+              <li key={v.vehicleId} className={v.vehicleType === 'EMERGENCY' ? 'is-em' : undefined}>
+                <code>{v.vehicleId}</code>
+                <span>{v.vehicleType === 'EMERGENCY' ? <span className="tag tag-err">Emergency</span> : label(v.vehicleType)}, from {v.direction}, waiting {v.waitSec} s</span>
+                <ActionButton variant={v.vehicleType === 'EMERGENCY' ? 'danger' : 'ghost'} onAction={act('Vehicle cleared', async () =>
+                  `${v.vehicleId}: ${(await postEvent(clearedEvent(junction, v.vehicleId, v.vehicleType))).status}`)}>Clear</ActionButton>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Section>
+
+      <Section n={4} id="override" title="Operator override" desc="Take the lights by hand for a limited time. The lease stops anyone else from taking over meanwhile.">
         <div className="row">
           <label>
-            Green for
+            Give green to
             <select value={phase} onChange={(e) => setPhase(e.target.value as Phase)}>
-              <option value="NS">North-South (NS)</option>
-              <option value="EW">East-West (EW)</option>
+              <option value="NS">North/South</option>
+              <option value="EW">East/West</option>
             </select>
           </label>
           <label>
-            Operator id (optional)
+            Operator name (optional)
             <input value={operator} onChange={(e) => setOperator(e.target.value)} maxLength={32} placeholder="op1" autoComplete="off" />
           </label>
         </div>
-        <div className="row">
-          <ActionButton variant="primary" onAction={act('Manual green request', async () => {
-            const r = await postCommand(junction, { command: 'MANUAL_GREEN_REQUEST', phase, ...(operator.trim() ? { operator_id: operator.trim() } : {}) });
-            return `Accepted, mode ${r.mode}`;
-          })}>Request manual green</ActionButton>
-          <ActionButton onAction={act('Return to automatic', async () => {
-            const r = await postCommand(junction, { command: 'RETURN_TO_AUTOMATIC' });
-            return r.mode === 'DEGRADED' ? 'Recovery started: all red first, then automatic resumes after a fresh acknowledgement and a 2 s hold.' : `Accepted, mode ${r.mode}`;
-          })}>Return to automatic</ActionButton>
+        <div className="actions">
+          <Action hint="Asks the junction for a manual green. It still does the safe yellow and all-red steps. Refused if another operator holds the lease or an emergency is active." endpoint={`POST /api/junctions/${junction}/commands`}>
+            <ActionButton variant="primary" onAction={act('Manual green request', async () => {
+              const r = await postCommand(junction, { command: 'MANUAL_GREEN_REQUEST', phase, ...(operator.trim() ? { operator_id: operator.trim() } : {}) });
+              return `Accepted, mode ${r.mode}`;
+            })}>Request manual green</ActionButton>
+          </Action>
+          <Action hint="Gives control back to the automatic scheduler. Also the way out of DEGRADED once the controller is fixed." endpoint={`POST /api/junctions/${junction}/commands`}>
+            <ActionButton onAction={act('Return to automatic', async () => {
+              const r = await postCommand(junction, { command: 'RETURN_TO_AUTOMATIC' });
+              return r.mode === 'DEGRADED' ? 'Recovery started: all red first, then automatic resumes after a fresh acknowledgement and a 2 s hold.' : `Accepted, mode ${r.mode}`;
+            })}>Return to automatic</ActionButton>
+          </Action>
         </div>
-      </fieldset>
+      </Section>
 
-      <fieldset>
-        <legend>Controller fault injection</legend>
-        <p className="muted">A fault only shows when the next lamp command is sent. To trigger one now, request a manual green for the phase that is not green.</p>
-        <label>
-          Reply delay in ms (optional, used by AUTO_ACK and SLOW_ACK)
+      <Section n={5} id="break" title="Break the controller" desc="The controller is the hardware that switches the lamps. Pick how this simulated one misbehaves, then cause a lamp change to see the junction react.">
+        <p className="hint">A fault only shows when the next lamp command is sent. To trigger one now, request a manual green (section 4) for the side that is not green.</p>
+        <label className="narrow">
+          Reply delay in ms (optional)
           <input type="number" min={0} step={100} value={delay} onChange={(e) => setDelay(e.target.value)} aria-invalid={delayInvalid} placeholder="default" inputMode="numeric" />
+          <span className="hint">How long the controller waits before replying. Used by AUTO_ACK and SLOW_ACK.</span>
         </label>
-        <div className="row" role="group" aria-label="Controller behaviour">
-          {BEHAVIORS.map((b) => (
-            <ActionButton key={b} pressed={snap.controller.behavior === b} disabled={delayInvalid} onAction={act(`Controller ${b}`, async () => {
-              const s = await putController(junction, b, b === 'AUTO_ACK' || b === 'SLOW_ACK' ? delayMs : undefined);
-              return `Behaviour is now ${s.controller.behavior}`;
-            })}>{b}</ActionButton>
+        <ul className="behaviors" aria-label="Controller behaviour">
+          {BEHAVIORS.map(({ b, means }) => (
+            <li key={b}>
+              <ActionButton pressed={snap.controller.behavior === b} disabled={delayInvalid} onAction={act(`Controller ${b}`, async () => {
+                const s = await putController(junction, b, b === 'AUTO_ACK' || b === 'SLOW_ACK' ? delayMs : undefined);
+                return `Behaviour is now ${s.controller.behavior}`;
+              })}>{b}</ActionButton>
+              <span className="hint">{means}</span>
+            </li>
           ))}
-        </div>
-        <div className="row" role="group" aria-label="Reply to the pending command">
-          {ACKS.map((r) => (
-            <ActionButton key={r} disabled={!snap.pendingCommand} title={snap.pendingCommand ? undefined : 'No pending command to answer'} onAction={act(`Manual ${r}`, async () => {
-              if (!snap.pendingCommand) return '';
-              const a = await postAck({ junction_id: junction, command_id: snap.pendingCommand.commandId, result: r });
-              return a.outcome;
-            })}>Send {r}</ActionButton>
+        </ul>
+        <p className="hint"><Endpoint>{`PUT /api/junctions/${junction}/controller`}</Endpoint> sets the behaviour.</p>
+
+        <h3>Answer a pending command by hand</h3>
+        <p className="hint">{snap.pendingCommand ? `Command ${snap.pendingCommand.commandId} (${label(snap.pendingCommand.state)}) is waiting for a reply.` : 'Needs a pending command. Choose MANUAL_ACK above, then cause a lamp change.'} <Endpoint>POST /api/controller/ack</Endpoint></p>
+        <ul className="behaviors" aria-label="Reply to the pending command">
+          {ACKS.map(({ r, means }) => (
+            <li key={r}>
+              <ActionButton disabled={!snap.pendingCommand} title={snap.pendingCommand ? undefined : 'No pending command to answer'} onAction={act(`Manual ${r}`, async () => {
+                if (!snap.pendingCommand) return '';
+                return (await postAck({ junction_id: junction, command_id: snap.pendingCommand.commandId, result: r })).outcome;
+              })}>Send {r}</ActionButton>
+              <span className="hint">{means}</span>
+            </li>
           ))}
-        </div>
-        {!snap.pendingCommand && <p className="muted">ACK, NACK and OFFLINE replies need a pending command. Set MANUAL_ACK, then trigger an event to hold one.</p>}
-      </fieldset>
-    </section>
+        </ul>
+      </Section>
+    </>
   );
 }

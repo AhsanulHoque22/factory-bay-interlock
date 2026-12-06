@@ -3,6 +3,7 @@ import { type RawResponse, codeOf, sendCommand, sendEvent, toApiError } from '..
 import { explain } from '../explain';
 import { arrivalEvent, clearedEvent } from '../sim';
 import { ActionButton } from './ActionButton';
+import { Endpoint, Section } from './ui';
 
 interface Result {
   name: string;
@@ -40,10 +41,16 @@ export function StressTest({ junctionId, onChanged }: { junctionId: string; onCh
   };
 
   return (
-    <section className="panel" aria-labelledby="stress-h">
-      <h2 id="stress-h">Concurrent stress test</h2>
-      <p className="muted">Fires five conflicting requests at once. Conflicts and ignored duplicates are expected, safe outcomes.</p>
-      <ActionButton variant="primary" onAction={run}>Run concurrent stress test</ActionButton>
+    <Section n={6} id="stress" title="Stress test" desc="Fires five conflicting requests at the same instant. Conflicts and ignored duplicates are expected, safe outcomes.">
+      <ol className="plain">
+        <li>A truck arrives from the north.</li>
+        <li>The exact same event again (duplicate).</li>
+        <li>A clear for a vehicle that never arrived.</li>
+        <li>An emergency arrives from the east.</li>
+        <li>A manual green request for North/South.</li>
+      </ol>
+      <p className="hint">Sent together with Promise.all to <Endpoint>POST /api/telemetry/events</Endpoint> and <Endpoint>{`POST /api/junctions/${junctionId}/commands`}</Endpoint></p>
+      <div><ActionButton id="stress-run" variant="primary" onAction={run}>Run concurrent stress test</ActionButton></div>
       {results && (
         <div className="table-wrap" aria-live="polite">
           <table>
@@ -73,6 +80,6 @@ export function StressTest({ junctionId, onChanged }: { junctionId: string; onCh
           </table>
         </div>
       )}
-    </section>
+    </Section>
   );
 }

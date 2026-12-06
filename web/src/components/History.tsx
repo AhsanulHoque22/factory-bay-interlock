@@ -1,9 +1,8 @@
-import { memo, useEffect, useState } from 'react';
-import { DIRECTIONS, EVENT_TYPES, type HistoryItem, type HistoryQuery, MODES, getHistory, toApiError } from '../api';
+import { memo, useEffect, useRef, useState } from 'react';
+import { DIRECTIONS, EVENT_TYPES, type HistoryItem, type HistoryPage, type HistoryQuery, MODES, getHistory, toApiError } from '../api';
 import { sameJson } from '../equal';
 import { clock, label } from '../format';
 import { countRender } from '../perf';
-import { usePolling } from '../usePolling';
 import { ActionButton } from './ActionButton';
 
 const HEAD = 50;
@@ -33,11 +32,54 @@ const Row = memo(function Row({ i }: { i: HistoryItem }) {
   );
 });
 
-function Rows({ junctionId, filters, open }: { junctionId: string; filters: HistoryQuery; open: boolean }) {
-  const head = usePolling((s) => getHistory(junctionId, { ...filters, limit: HEAD }, s), { intervalMs: 2000, enabled: open, resetKey: '', isEqual: sameJson });
+interface RowsProps { junctionId: string; filters: HistoryQuery; open: boolean; signature: string; tick: number }
+
+/**
+ * Fetches the newest page on mount, when the junction snapshot changes (signature), after any operator action (tick),
+ * and at most every 10 s as a safety net. Never while the tab is hidden: it catches up when the tab shows again.
+ */
+function Rows({ junctionId, filters, open, signature, tick }: RowsProps) {
+  const [head, setHead] = useState<{ data: HistoryPage | null; error: string | null; loading: boolean }>({ data: null, error: null, loading: true });
   const [items, setItems] = useState<HistoryItem[]>([]);
   const [cursor, setCursor] = useState<number | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const runRef = useRef<() => void>(() => {});
+  const first = useRef(true);
+  const filtersRef = useRef(filters);
+  filtersRef.current = filters;
+
+  useEffect(() => {
+    if (!open) return;
+    let ctrl: AbortController | null = null;
+    const run = async () => {
+      if (document.hidden) return;
+      ctrl?.abort();
+      const mine = (ctrl = new AbortController());
+      try {
+        const page = await getHistory(junctionId, { ...filtersRef.current, limit: HEAD }, mine.signal);
+        setHead((h) => (h.data && sameJson(h.data, page) && !h.error ? h : { data: page, error: null, loading: false }));
+      } catch (e) {
+        if (!mine.signal.aborted) setHead((h) => ({ ...h, error: toApiError(e).message, loading: false }));
+      }
+    };
+    runRef.current = () => void run();
+    void run();
+    const timer = window.setInterval(() => void run(), 10000);
+    const wake = () => { if (!document.hidden) void run(); };
+    document.addEventListener('visibilitychange', wake);
+    return () => {
+      ctrl?.abort();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', wake);
+    };
+  }, [open, junctionId]);
+
+  // A change in the snapshot or an operator action: refresh once, after a short pause so bursts collapse into one request.
+  useEffect(() => {
+    if (first.current) { first.current = false; return; }
+    const t = window.setTimeout(() => runRef.current(), 300);
+    return () => window.clearTimeout(t);
+  }, [signature, tick]);
 
   useEffect(() => {
     if (!head.data) return;
@@ -62,7 +104,7 @@ function Rows({ junctionId, filters, open }: { junctionId: string; filters: Hist
   };
 
   if (head.loading && items.length === 0) return <div className="skeleton" style={{ height: 160 }} aria-label="Loading history" />;
-  if (head.error && items.length === 0) return <p className="muted" role="alert">History unavailable: {head.error.message}</p>;
+  if (head.error && items.length === 0) return <p className="muted" role="alert">History unavailable: {head.error}</p>;
   if (items.length === 0) return <p className="muted">No events match these filters.</p>;
 
   return (
@@ -94,7 +136,7 @@ function Rows({ junctionId, filters, open }: { junctionId: string; filters: Hist
   );
 }
 
-export function History({ junctionId }: { junctionId: string }) {
+export function History({ junctionId, signature, tick }: { junctionId: string; signature: string; tick: number }) {
   const [open, setOpen] = useState(true);
   const [eventType, setEventType] = useState('');
   const [direction, setDirection] = useState('');
@@ -102,8 +144,15 @@ export function History({ junctionId }: { junctionId: string }) {
   const filters: HistoryQuery = { event_type: eventType, direction, mode };
 
   return (
-    <details className="panel" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary><h2>Audit and event history</h2> <span className="muted">{open ? 'refreshing every 2 s' : 'collapsed, not refreshing'}</span></summary>
+    <details className="sec" id="history" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary className="sec-head">
+        <span className="sec-n" aria-hidden="true">7</span>
+        <div>
+          <h2>History: the audit log</h2>
+          <p className="desc">Every event the backend recorded, newest first. Refreshes when something changes (at most every 10 s), not on a timer.</p>
+        </div>
+      </summary>
+      <p className="hint">Source: <code className="ep">GET /api/junctions/{junctionId}/history</code> with optional filters.</p>
       <div className="row filters">
         <label>
           Event type
@@ -127,7 +176,7 @@ export function History({ junctionId }: { junctionId: string }) {
           </select>
         </label>
       </div>
-      <Rows key={`${junctionId}|${eventType}|${direction}|${mode}`} junctionId={junctionId} filters={filters} open={open} />
+      <Rows key={`${junctionId}|${eventType}|${direction}|${mode}`} junctionId={junctionId} filters={filters} open={open} signature={signature} tick={tick} />
     </details>
   );
 }

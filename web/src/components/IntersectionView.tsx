@@ -1,22 +1,57 @@
 import type { RefObject } from 'react';
-import type { ActiveVehicle, Phase, Snapshot } from '../api';
-import { explainReason } from '../explain';
+import { DIRECTIONS, type ActiveVehicle, type Phase, type Snapshot } from '../api';
+import { AXIS_NAME } from '../explain';
 import { countdown, label, score } from '../format';
 import { useNow } from '../usePolling';
 import { Crossroads } from './Crossroads';
 import { ControllerChip, ModePill } from './ModePill';
 import { Transition } from './Transition';
+import { Section } from './ui';
 
 function Lease({ snap, skew }: { snap: Snapshot; skew: RefObject<number> }) {
   const now = useNow(250);
-  if (!snap.manual) return <p className="muted">No manual lease.</p>;
-  const serverNow = now + skew.current;
-  const left = snap.manual.expiresAt - serverNow;
+  if (!snap.manual) return <>None. An operator can take manual green in section 4.</>;
+  const left = snap.manual.expiresAt - (now + skew.current);
   return (
-    <p>
-      <strong className="big">{countdown(left)}</strong> left on the <strong>{snap.manual.phase}</strong> lease held by{' '}
-      <code>{snap.manual.operatorId ?? 'anonymous operator'}</code>
-    </p>
+    <>
+      <strong>{countdown(left)}</strong> left. {AXIS_NAME[snap.manual.phase]} is held by <code>{snap.manual.operatorId ?? 'anonymous operator'}</code>.
+    </>
+  );
+}
+
+export function LiveJunction({ snap, skew }: { snap: Snapshot; skew: RefObject<number> }) {
+  return (
+    <Section n={1} id="live" title={`Live junction: ${snap.name}`} desc="The four approaches and their lights, refreshed every second from GET /api/junctions/{id}.">
+      <div className="facts-row">
+        <ModePill mode={snap.mode} reason={snap.modeReason} />
+        <span className="muted">Controller</span>
+        <ControllerChip status={snap.controllerStatus} />
+      </div>
+      <Crossroads snap={snap} />
+      <dl className="facts">
+        <div>
+          <dt>Command in flight</dt>
+          <dd>
+            <Transition pending={snap.pendingCommand} />
+            <span className="hint">A lamp change is only real once the controller confirms (ACK). Until then Desired and Actual differ.</span>
+          </dd>
+        </div>
+        <div>
+          <dt>Manual override lease</dt>
+          <dd>
+            <Lease snap={snap} skew={skew} />
+            <span className="hint">A time-limited lock that lets one operator hold a green. It expires on its own.</span>
+          </dd>
+        </div>
+        <div>
+          <dt>Simulated controller</dt>
+          <dd>
+            <code>{snap.controller.behavior}</code>, reply delay {snap.controller.delayMs} ms
+            <span className="hint">The fake hardware that answers lamp commands. Break it in section 5.</span>
+          </dd>
+        </div>
+      </dl>
+    </Section>
   );
 }
 
@@ -26,94 +61,69 @@ function Scores({ snap }: { snap: Snapshot }) {
   const lead = snap.scores.NS.score === snap.scores.EW.score ? null : snap.scores.NS.score > snap.scores.EW.score ? 'NS' : 'EW';
   return (
     <div className="scores">
+      <h3>Who gets green next</h3>
+      <p className="hint">Each side earns points from its waiting vehicles: more vehicles, longer waits and higher vehicle priority (emergency, then truck, forklift, employee) score more. The higher score wins the next green.</p>
       {phases.map((p) => (
         <div key={p} className="score-row">
-          <span className="score-name">{p}</span>
+          <span className="score-name">{AXIS_NAME[p]}</span>
           <div className="score-track" aria-hidden="true">
             <div className={`score-fill${lead === p ? ' lead' : ''}`} style={{ width: `${(snap.scores[p].score / max) * 100}%` }} />
           </div>
-          <span className="score-num">
-            <strong>{score(snap.scores[p].score)}</strong> pts, max wait {snap.scores[p].maxWaitSec}s
-          </span>
+          <span className="score-num"><strong>{score(snap.scores[p].score)}</strong> pts</span>
         </div>
       ))}
-      <p className="muted">{lead ? `${lead} is ahead and wins the next green.` : 'Scores are level.'}</p>
+      <p className="muted">{lead ? `${AXIS_NAME[lead]} is ahead.` : 'Scores are level.'}</p>
     </div>
   );
 }
 
-function Vehicles({ vehicles }: { vehicles: ActiveVehicle[] }) {
-  if (vehicles.length === 0) return <p className="muted">No active vehicles.</p>;
+const byPriority = (a: ActiveVehicle, b: ActiveVehicle) => Number(b.vehicleType === 'EMERGENCY') - Number(a.vehicleType === 'EMERGENCY') || b.waitSec - a.waitSec;
+
+export function Waiting({ snap }: { snap: Snapshot }) {
+  const vehicles = snap.activeVehicles.slice().sort(byPriority);
   return (
-    <div className="table-wrap">
-      <table>
-        <caption className="sr-only">Active vehicles</caption>
-        <thead>
-          <tr>
-            <th scope="col">Vehicle</th>
-            <th scope="col">Type</th>
-            <th scope="col">Direction</th>
-            <th scope="col" className="num">Wait</th>
-          </tr>
-        </thead>
-        <tbody>
-          {vehicles.map((v) => (
-            <tr key={v.vehicleId}>
-              <td><code>{v.vehicleId}</code></td>
-              <td>{v.vehicleType === 'EMERGENCY' ? <span className="tag tag-err">EMERGENCY</span> : label(v.vehicleType)}</td>
-              <td>{v.direction}</td>
-              <td className="num">{v.waitSec}s</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-export function IntersectionView({ snap, skew }: { snap: Snapshot; skew: RefObject<number> }) {
-  return (
-    <div className="stack">
-      <section className="panel" aria-labelledby="live-h">
-        <div className="panel-head">
-          <h2 id="live-h">{snap.name} <span className="muted">live</span></h2>
-          <div className="row">
-            <ModePill mode={snap.mode} reason={snap.modeReason} />
-            <span className="muted">Controller</span>
-            <ControllerChip status={snap.controllerStatus} />
-          </div>
-        </div>
-        {snap.mode === 'DEGRADED' && (
-          <p className="degraded">
-            <strong>Degraded: {snap.modeReason ? label(snap.modeReason) : 'fault'}.</strong> {explainReason(snap.modeReason ?? '')} Fix the controller, then press Return to automatic: it commands all red, waits for a fresh acknowledgement and a 2 s hold, and resumes.
-          </p>
-        )}
-        {snap.mode === 'EMERGENCY' && (
-          <p className="degraded emergency"><strong>Emergency preemption.</strong> The emergency vehicle's approach gets green. Manual control is refused until it clears.</p>
-        )}
-        <Crossroads snap={snap} />
-      </section>
-
-      <div className="grid-2">
-        <section className="panel" aria-labelledby="pend-h">
-          <h2 id="pend-h">Pending command</h2>
-          <Transition pending={snap.pendingCommand} />
-          <p className="muted">Simulated controller: {snap.controller.behavior}, {snap.controller.delayMs} ms</p>
-        </section>
-        <section className="panel" aria-labelledby="lease-h">
-          <h2 id="lease-h">Manual lease</h2>
-          <Lease snap={snap} skew={skew} />
-        </section>
-      </div>
-
-      <section className="panel" aria-labelledby="score-h">
-        <h2 id="score-h">North-South vs East-West score</h2>
+    <Section n={2} id="waiting" title="What is waiting" desc="Vehicles that have arrived and not yet cleared. These queues decide which side gets green.">
+      <ul className="chips">
+        {DIRECTIONS.map((d) => {
+          const vs = snap.activeVehicles.filter((v) => v.direction === d);
+          const longest = Math.max(0, ...vs.map((v) => v.waitSec));
+          const em = vs.some((v) => v.vehicleType === 'EMERGENCY');
+          return (
+            <li key={d} className="chip">
+              <span className="chip-name">{d}</span>
+              <strong className="chip-n">{snap.queues[d]}</strong>
+              <span className="muted">{snap.queues[d] === 0 ? 'empty' : `longest ${longest} s`}</span>
+              {em && <span className="tag tag-err">Emergency</span>}
+            </li>
+          );
+        })}
+      </ul>
+      <div className="two">
         <Scores snap={snap} />
-      </section>
-      <section className="panel" aria-labelledby="veh-h">
-        <h2 id="veh-h">Active vehicles</h2>
-        <Vehicles vehicles={snap.activeVehicles} />
-      </section>
-    </div>
+        <div>
+          <h3>Waiting vehicles</h3>
+          {vehicles.length === 0 ? <p className="muted">No vehicles are waiting. Add some in section 3.</p> : (
+            <div className="table-wrap scroll-sm">
+              <table>
+                <caption className="sr-only">Waiting vehicles, emergencies first</caption>
+                <thead>
+                  <tr><th scope="col">Vehicle</th><th scope="col">Type</th><th scope="col">From</th><th scope="col" className="num">Wait</th></tr>
+                </thead>
+                <tbody>
+                  {vehicles.map((v) => (
+                    <tr key={v.vehicleId}>
+                      <td><code>{v.vehicleId}</code></td>
+                      <td>{v.vehicleType === 'EMERGENCY' ? <span className="tag tag-err">Emergency</span> : label(v.vehicleType)}</td>
+                      <td>{v.direction}</td>
+                      <td className="num">{v.waitSec} s</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+    </Section>
   );
 }

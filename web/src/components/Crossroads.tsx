@@ -7,7 +7,7 @@ const COLORS: LampColor[] = ['RED', 'YELLOW', 'GREEN'];
 
 function Lamp({ kind, color, dir }: { kind: 'Want' | 'Is'; color: LampColor; dir: Direction }) {
   return (
-    <div className="lamp" role="img" aria-label={`${dir.toLowerCase()} ${kind === 'Want' ? 'desired' : 'actual'} lamp ${color}`}>
+    <div className="lamp" role="img" aria-label={`${dir.toLowerCase()} ${kind === 'Want' ? 'desired' : 'actual'} lamp ${color}`} title={kind === 'Want' ? 'Desired: what the server last commanded' : 'Actual: what the controller confirmed it is showing'}>
       <div className="bulbs" aria-hidden="true">
         {COLORS.map((c) => (
           <span key={c} className={`bulb bulb-${c.toLowerCase()}${c === color ? ' on' : ''}`} />
@@ -29,7 +29,7 @@ function Approach({ dir, snap }: { dir: Direction; snap: Snapshot }) {
       <header>
         <h3>{dir}</h3>
         <span className="queue" aria-label={`${snap.queues[dir]} vehicles queued`}>
-          Queue <strong>{snap.queues[dir]}</strong>
+          <strong>{snap.queues[dir]}</strong> waiting
         </span>
       </header>
       <div className="lamps">
@@ -38,7 +38,7 @@ function Approach({ dir, snap }: { dir: Direction; snap: Snapshot }) {
       </div>
       {(diverged || emergency) && (
         <p className="tags">
-          {diverged && <span className="tag tag-warn">DIVERGED</span>}
+          {diverged && <span className="tag tag-warn">Not yet confirmed</span>}
           {emergency && <span className="tag tag-err">EMERGENCY</span>}
         </p>
       )}
@@ -57,11 +57,11 @@ function Cross({ snap }: { snap: Snapshot }) {
         <Approach key={d} dir={d} snap={snap} />
       ))}
       <div className={`hub${diverged ? ' diverged' : ''}`}>
-        <span className="muted">Desired</span>
+        <span className="muted">Desired state</span>
         <strong>{label(snap.desiredState)}</strong>
-        <span className="muted">Actual</span>
+        <span className="muted">Actual state</span>
         <strong>{label(snap.actualState)}</strong>
-        {diverged && <span className="tag tag-warn">DIVERGED</span>}
+        {diverged && <span className="tag tag-warn">Not yet confirmed</span>}
       </div>
     </div>
   );
