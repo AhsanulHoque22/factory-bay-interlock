@@ -21,6 +21,12 @@ Take-home submission for CSI Smart Tech (Full Stack Developer Intern). A traffic
 
 The numbered sections 1 to 6 follow the six sections the assignment requires, in order.
 
+## Live demo
+
+**https://factory-bay-demo.vercel.app** (static site, nothing to install).
+
+How it works, honestly: a static host cannot run a server, so this build runs the **same domain engine, Coordinator and simulated controller inside your browser tab** (an in-memory store replaces SQLite, and `fetch('/api/...')` is answered locally). State lives in the tab and resets on reload; there is no persistence or crash recovery there. The real server, with SQLite, the audit log and crash recovery, is what the repo and the tests are about; run it with the steps below. Build the demo yourself with `npm run build:demo -w web`.
+
 ## Run it
 
 **Prerequisite**: Node 24 (`.nvmrc` says `24`). `better-sqlite3` is compiled or downloaded during `npm install`.
