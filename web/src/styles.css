@@ -1,4 +1,4 @@
-/* Industrial control-room theme: dark neutral surfaces, one accent, colour only for meaning (awesome-claude-design "data-dense" family). */
+/* Industrial control-room theme: dark neutral surfaces, one accent, colour only for meaning (design-token system). */
 :root {
   color-scheme: dark;
   --bg: #0e1116;
