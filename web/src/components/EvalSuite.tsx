@@ -118,7 +118,7 @@ export function EvalSuite() {
   const eta = runnable.reduce((n, t) => n + (t.est ?? 1), 0);
 
   return (
-    <Section n={2} id="evals" title="Evaluation suite" desc="Ready-made tests that measure what an industry-standard backend is expected to get right. Each runs in your browser against the real API.">
+    <Section n={3} id="evals" title="Evaluation suite" desc="Ready-made tests that measure what an industry-standard backend is expected to get right. Each runs in your browser against the real API.">
       <p className="hint">
         Each test uses its own scratch junction (QA1 to QA12, created once and reused) so your junction is never touched. A test resets its scratch junction first. They are closed automatically when a run ends (untick the box to keep them), or any time with the button. Calls <Endpoint>POST /api/junctions</Endpoint> to create them, which needs an admin token when authentication is on.
       </p>

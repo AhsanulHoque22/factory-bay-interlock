@@ -21,7 +21,7 @@ export function Legend() {
         <li><strong>Controller status.</strong> ONLINE answers commands (ACK). A refusal is NACK. OFFLINE is silence. Two failures in a row or a timeout push the junction to DEGRADED.</li>
         <li><strong>How a light change works.</strong> New side goes green, the old side turns yellow for 5 s, then all red for 2 s, and only then does the other side go green. Each step waits for the controller to confirm.</li>
       </ol>
-      <p className="hint">Section 2 holds 14 ready-made backend tests (input validation, idempotency, ordering, safety, timing, priority, locking, fault handling, latency under 250 ms p95, audit, health). Each has its pass rule on its card.</p>
+      <p className="hint">Section 3 holds 14 ready-made backend tests (input validation, idempotency, ordering, safety, timing, priority, locking, fault handling, latency under 250 ms p95, audit, health). Each has its pass rule on its card.</p>
     </details>
   );
 }

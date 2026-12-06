@@ -13,7 +13,8 @@ import { MoreBar, useLimited } from './LimitedList';
 import { orderVehicles } from '../list';
 import { metricsStore } from '../metricsStore';
 
-const TYPES: VehicleType[] = ['TRUCK', 'FORKLIFT', 'EMPLOYEE_VEHICLE'];
+const TYPES: VehicleType[] = ['TRUCK', 'FORKLIFT', 'EMPLOYEE_VEHICLE', 'EMERGENCY'];
+const TYPE_HINT: Record<VehicleType, string> = { TRUCK: 'Heavy. Counts the most in the score.', FORKLIFT: 'Medium weight.', EMPLOYEE_VEHICLE: 'Light. Counts the least.', EMERGENCY: 'Goes first. Overrides everything.' };
 const BEHAVIORS: { b: ControllerBehavior; means: string }[] = [
   { b: 'AUTO_ACK', means: 'Healthy: the controller confirms every lamp command after the reply delay.' },
   { b: 'ALWAYS_NACK', means: 'Refuses every command. The junction falls back to DEGRADED, all red.' },
@@ -47,39 +48,42 @@ export function ControlPanel({ snap, act }: Props) {
 
   return (
     <>
-      <Section n={4} id="try" title="Try it: simulate traffic" desc="Pretend to be the vehicle sensors. Each button sends one telemetry event, exactly as a real sensor would.">
-        <div className="row">
-          <label>
-            Direction it comes from
-            <select value={direction} onChange={(e) => setDirection(e.target.value as Direction)}>
-              {DIRECTIONS.map((d) => <option key={d}>{d}</option>)}
-            </select>
-          </label>
-          <label>
-            Vehicle type
-            <select value={vehicleType} onChange={(e) => setVehicleType(e.target.value as VehicleType)}>
-              {TYPES.map((t) => <option key={t} value={t}>{label(t)}</option>)}
-            </select>
-          </label>
-        </div>
-        <div className="actions">
-          <Action hint="Adds the vehicle to that direction's queue." endpoint="POST /api/telemetry/events">
-            <ActionButton variant="primary" onAction={act('Vehicle arrived', async () => {
-              const ev = arrivalEvent(junction, vehicleType, direction);
-              setLastEvent(ev);
-              return `${ev.vehicle_id}: ${(await postEvent(ev)).status}`;
-            })}>Vehicle arrives</ActionButton>
-          </Action>
-          <Action hint="Same, but an EMERGENCY vehicle. It takes priority over everything." endpoint="POST /api/telemetry/events">
-            <ActionButton variant="danger" onAction={act('Emergency arrived', async () => {
-              const ev = arrivalEvent(junction, 'EMERGENCY', direction);
-              setLastEvent(ev);
-              return `${ev.vehicle_id}: ${(await postEvent(ev)).status}`;
-            })}>Emergency vehicle arrives</ActionButton>
-          </Action>
+      <Section n={5} id="try" title="Try it: simulate traffic" desc="Pretend to be the vehicle sensors. Each button sends one telemetry event, exactly as a real sensor would.">
+        <fieldset className="pick">
+          <legend>1. Where does it come from?</legend>
+          <div className="compass">
+            {DIRECTIONS.map((d) => (
+              <label key={d} className={`opt dir-${d.toLowerCase()}${direction === d ? ' is-on' : ''}`}>
+                <input type="radio" name="try-dir" value={d} checked={direction === d} onChange={() => setDirection(d)} />
+                {d}
+              </label>
+            ))}
+            <span className="compass-hub" aria-hidden="true" />
+          </div>
+        </fieldset>
+        <fieldset className="pick">
+          <legend>2. What kind of vehicle is it?</legend>
+          <div className="types">
+            {TYPES.map((t) => (
+              <label key={t} className={`opt opt-type${vehicleType === t ? ' is-on' : ''}${t === 'EMERGENCY' ? ' opt-em' : ''}`}>
+                <input type="radio" name="try-type" value={t} checked={vehicleType === t} onChange={() => setVehicleType(t)} />
+                <strong>{label(t)}</strong>
+                <span>{TYPE_HINT[t]}</span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        <div className="send">
+          <ActionButton variant={vehicleType === 'EMERGENCY' ? 'danger' : 'primary'} onAction={act(vehicleType === 'EMERGENCY' ? 'Emergency arrived' : 'Vehicle arrived', async () => {
+            const ev = arrivalEvent(junction, vehicleType, direction);
+            setLastEvent(ev);
+            return `${ev.vehicle_id}: ${(await postEvent(ev)).status}`;
+          })}>Send {label(vehicleType).toLowerCase()} from {direction.toLowerCase()}</ActionButton>
+          <p className="hint">3. Press send. It adds the vehicle to that direction's queue. <Endpoint>POST /api/telemetry/events</Endpoint>{lastEvent && <> Last sent: <code>{lastEvent.vehicle_id}</code>.</>}</p>
         </div>
 
-        <h3>Check the backend ignores bad messages</h3>
+        <details className="more-tools">
+          <summary>Check the backend ignores bad messages</summary>
         <div className="actions">
           <Action hint="Sends the last arrival again with the same event id. The queue must not grow: DUPLICATE_IGNORED." endpoint="POST /api/telemetry/events">
             <ActionButton disabled={!lastEvent} title={lastEvent ? undefined : 'Send a vehicle arrival first'} onAction={act('Duplicate event', async () => {
@@ -98,6 +102,7 @@ export function ControlPanel({ snap, act }: Props) {
             })}>Send stale sequence</ActionButton>
           </Action>
         </div>
+        </details>
 
         <h3>Vehicle cleared</h3>
         <p className="hint">The vehicle has driven through. Pressing Clear removes it from its queue. <Endpoint>POST /api/telemetry/events</Endpoint> (VEHICLE_CLEARED)</p>
@@ -119,7 +124,7 @@ export function ControlPanel({ snap, act }: Props) {
         )}
       </Section>
 
-      <Section n={5} id="override" title="Operator override" desc="Take the lights by hand for a limited time. The lease stops anyone else from taking over meanwhile.">
+      <Section n={6} id="override" title="Operator override" desc="Take the lights by hand for a limited time. The lease stops anyone else from taking over meanwhile.">
         <div className="row">
           <label>
             Give green to
@@ -149,8 +154,8 @@ export function ControlPanel({ snap, act }: Props) {
         </div>
       </Section>
 
-      <Section n={6} id="break" title="Break the controller" desc="The controller is the hardware that switches the lamps. Pick how this simulated one misbehaves, then cause a lamp change to see the junction react.">
-        <p className="hint">A fault only shows when the next lamp command is sent. To trigger one now, request a manual green (section 5) for the side that is not green.</p>
+      <Section n={7} id="break" title="Break the controller" desc="The controller is the hardware that switches the lamps. Pick how this simulated one misbehaves, then cause a lamp change to see the junction react.">
+        <p className="hint">A fault only shows when the next lamp command is sent. To trigger one now, request a manual green (section 6) for the side that is not green.</p>
         <label className="narrow">
           Reply delay in ms (optional)
           <input type="number" min={0} step={100} value={delay} onChange={(e) => setDelay(e.target.value)} aria-invalid={delayInvalid} placeholder="default" inputMode="numeric" />
