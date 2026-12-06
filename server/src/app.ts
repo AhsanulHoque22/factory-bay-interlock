@@ -22,10 +22,12 @@ export interface AppDeps {
   logStream?: { write(msg: string): void };
   config?: Partial<AppConfig>;
   /**
-   * Domain counters for /api/metrics. If omitted, the coordinator's own `getStats()` is used when it exists
+   * Domain counters for /api/metrics. If omitted, the coordinator's own `stats()` is used
    * (see observability/metrics.ts for the accepted shape).
    */
   stats?: StatsProvider;
+  /** Called when the store is fenced (writer conflict): the process must stop. main.ts exits 1. */
+  onFatal?: (err: Error) => void;
   maintenance?: Partial<MaintenanceConfig>;
   yieldInLock?: (junctionId: string) => Promise<void>;
 }
@@ -88,15 +90,14 @@ export async function buildApp(deps: AppDeps): Promise<BuiltApp> {
     ...(deps.maintenance ? { maintenance: deps.maintenance } : {}),
     ...(deps.yieldInLock ? { yieldInLock: deps.yieldInLock } : {}),
     onError: (msg, err) => app.log.error({ err }, msg),
+    ...(deps.onFatal ? { onFatal: deps.onFatal } : {}),
   });
 
   const authEnabled = cfg.tokens.length > 0;
   if (!authEnabled) app.log.warn('AUTHENTICATION IS DISABLED: no BAY_TOKENS configured, every endpoint is open. Never expose this instance beyond localhost.');
   if (cfg.nodeEnv === 'production' && cfg.enableSimulator) app.log.warn('Simulator endpoints are ENABLED in production: any simulator-role caller can forge controller ACKs.');
 
-  // Optional dependency: another module may add coordinator.getStats(); never required.
-  const statsFromCoordinator = (coordinator as unknown as { getStats?: StatsProvider }).getStats;
-  const metrics = new Metrics(deps.stats ?? (typeof statsFromCoordinator === 'function' ? () => statsFromCoordinator.call(coordinator) : undefined));
+  const metrics = new Metrics(deps.stats ?? (() => coordinator.stats()));
   let shuttingDown = false;
 
   app.setErrorHandler((err: Error & { statusCode?: number; code?: string }, req, reply) => {

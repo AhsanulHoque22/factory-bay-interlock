@@ -3,7 +3,7 @@ import { dirname } from 'node:path';
 import { buildApp } from './app';
 import { ConfigError, loadConfig } from './config';
 import { SystemClock } from './infrastructure/clock';
-import { openDb } from './infrastructure/db';
+import { DatabaseCorruptError, WriterLockError, openDb } from './infrastructure/db';
 
 let config;
 try {
@@ -15,7 +15,22 @@ try {
 }
 
 mkdirSync(dirname(config.dbPath), { recursive: true });
-const built = await buildApp({ clock: SystemClock, db: openDb(config.dbPath), logger: true, config });
+let db;
+try {
+  db = openDb(config.dbPath);
+} catch (e) {
+  // Operator-facing startup failures: a readable message, no stack trace.
+  if (e instanceof WriterLockError || e instanceof DatabaseCorruptError) {
+    console.error(`FATAL: ${e.message}`);
+    process.exit(1);
+  }
+  throw e;
+}
+const built = await buildApp({
+  clock: SystemClock, db, logger: true, config,
+  // A fenced store (second writer detected) must not keep serving: exit so the supervisor restarts or alerts.
+  onFatal: (err) => { console.error(`FATAL: ${err.message}`); process.exit(1); },
+});
 const { app } = built;
 
 let stopping = false;

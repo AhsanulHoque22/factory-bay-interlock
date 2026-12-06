@@ -5,13 +5,16 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
  * (gauges) or of string-to-number maps (labelled, label name "key") is exposed under the bay_ prefix.
  * Example: { queueDepth: 3, duplicateEvents: 9, junctionsByMode: { AUTOMATIC: 2, DEGRADED: 1 } }.
  */
-export type StatsSnapshot = Record<string, number | Record<string, number>>;
+export type StatsSnapshot = Record<string, unknown>;
 export type StatsProvider = () => StatsSnapshot;
 
 const BUCKETS = [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10];
 const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
 const snake = (s: string) => 'bay_' + s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[^A-Za-z0-9_]/g, '_').toLowerCase();
 const num = (n: number) => (Number.isFinite(n) ? String(n) : 'NaN');
+
+const isHistogram = (v: unknown): v is { buckets: Record<string, number>; sumMs: number; count: number } =>
+  !!v && typeof v === 'object' && typeof (v as any).buckets === 'object' && typeof (v as any).count === 'number' && typeof (v as any).sumMs === 'number';
 
 interface Hist { buckets: number[]; sum: number; count: number }
 
@@ -71,11 +74,23 @@ export class Metrics {
     try { snap = this.stats?.() ?? {}; } catch { return; } // a broken provider must never break the scrape
     for (const [key, v] of Object.entries(snap)) {
       const name = snake(key);
-      if (typeof v === 'number') {
-        o.push(`# TYPE ${name} ${name.endsWith('_total') ? 'counter' : 'gauge'}`, `${name} ${num(v)}`);
+      if (typeof v === 'number' || typeof v === 'boolean') {
+        const n = Number(v);
+        o.push(`# TYPE ${name} ${name.endsWith('_total') ? 'counter' : 'gauge'}`, `${name} ${num(n)}`);
+      } else if (isHistogram(v)) {
+        // The application layer keeps per-bucket (non-cumulative) counts with an `inf` overflow bucket; Prometheus wants cumulative.
+        o.push(`# TYPE ${name} histogram`);
+        let acc = 0;
+        for (const [le, c] of Object.entries(v.buckets)) {
+          acc += c;
+          o.push(`${name}_bucket{le="${le === 'inf' ? '+Inf' : esc(le)}"} ${acc}`);
+        }
+        o.push(`${name}_sum ${num(v.sumMs)}`, `${name}_count ${v.count}`);
       } else if (v && typeof v === 'object') {
         o.push(`# TYPE ${name} gauge`);
-        for (const [lk, lv] of Object.entries(v)) if (typeof lv === 'number') o.push(`${name}{key="${esc(lk)}"} ${num(lv)}`);
+        for (const [lk, lv] of Object.entries(v)) {
+          if (typeof lv === 'number' || typeof lv === 'boolean') o.push(`${name}{key="${esc(lk)}"} ${num(Number(lv))}`);
+        }
       }
     }
   }
