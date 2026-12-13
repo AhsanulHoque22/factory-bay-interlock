@@ -21,7 +21,7 @@ RUN npm prune --omit=dev
 
 # Web tier: nginx as uid 101, no capabilities, read-only rootfs compatible (writes only to /tmp).
 # The bearer token for the demo console is injected by the proxy from DEMO_BAY_TOKEN at start-up (see deploy/nginx.conf.template).
-FROM docker.io/library/nginx:alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae AS web
+FROM docker.io/library/nginx:alpine@sha256:15306c4d74667b1bc983f3683fd35331b2eceb1325c860df6905b568b3a0ebbb AS web
 COPY deploy/nginx.main.conf /etc/nginx/nginx.conf
 COPY deploy/nginx.conf.template /etc/nginx/bay.conf.template
 COPY --from=build /app/web/dist /usr/share/nginx/html
